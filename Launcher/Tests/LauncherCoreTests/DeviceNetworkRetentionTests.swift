@@ -74,13 +74,39 @@ final class DeviceNetworkRetentionTests: XCTestCase {
         var traffic = DeviceTrafficLedger(now: start, timeZone: calendar.timeZone)
         traffic.scopes[.all] = recorded(415) // Jan 1–15 compacted, Jan 16–31 still daily.
         let now = calendar.date(byAdding: .day, value: 415, to: start)!
-        XCTAssertEqual(traffic.history(scope: .all, yearly: false, at: now).first { $0.id == "2020-01" }?.received, 310)
+        let daily = traffic.history(scope: .all, granularity: .day, at: now)
+        XCTAssertEqual(daily.count, 400)
+        XCTAssertEqual(daily.last?.id, "2020-01-16")
+        XCTAssertFalse(daily.contains(where: \.containsArchivedDays))
+        let january = traffic.history(scope: .all, granularity: .month, at: now).first { $0.id == "2020-01" }
+        XCTAssertEqual(january?.received, 310)
+        XCTAssertEqual(january?.containsArchivedDays, true)
+        XCTAssertEqual(traffic.retainedTotal(scope: .all).received, 4_150)
         let network = traffic.scopes[.all]!
         XCTAssertEqual(network.archivedMonths["2020-01"]?.totals.received, 150)
         var backwards = DeviceNetworkAccumulator(ledger: network)
         XCTAssertNil(backwards.ingest(counter(100), at: start, maximumGap: 6, calendar: calendar))
         XCTAssertNil(backwards.ingest(counter(110), at: start.addingTimeInterval(2), maximumGap: 6, calendar: calendar))
         XCTAssertEqual(backwards.ledger, network)
+    }
+
+    func testDailyHistoryDistinguishesMeasuredZeroAndGapsInTheLedgerTimeZone() throws {
+        let zone = try XCTUnwrap(TimeZone(identifier: "Asia/Shanghai"))
+        var traffic = DeviceTrafficLedger(now: start, timeZone: zone)
+        var idle = DeviceNetworkDay()
+        idle.coveredSeconds = 30
+        var gap = DeviceNetworkDay()
+        gap.excludedIntervals = 1
+        traffic.scopes[.wifi]?.days = ["2020-01-01": idle, "2020-01-03": gap]
+
+        let rows = traffic.history(scope: .wifi, granularity: .day, at: start.addingTimeInterval(3 * 86400))
+        XCTAssertEqual(rows.map(\.id), ["2020-01-03", "2020-01-01"])
+        XCTAssertEqual(rows.map(\.totalBytes), [0, 0])
+        XCTAssertEqual(rows.map(\.coveredSeconds), [0, 30])
+        XCTAssertEqual(rows.last?.start, start.addingTimeInterval(-8 * 3600))
+        XCTAssertTrue(traffic.history(scope: .ethernet, granularity: .day, at: start).isEmpty)
+        XCTAssertEqual(traffic.retainedTotal(scope: .wifi).coveredSeconds, 30)
+        XCTAssertEqual(traffic.retainedTotal(scope: .ethernet).coveredSeconds, 0)
     }
 
     func testFifteenYearsStayBoundedAndMarkExpiredOlderMonths() throws {

@@ -52,6 +52,10 @@ public struct DeviceNetworkCounter: Codable, Equatable, Sendable {
 public struct DeviceNetworkDay: Codable, Equatable, Sendable {
     public var received: UInt64 = 0
     public var sent: UInt64 = 0
+    public var totalBytes: UInt64 {
+        let sum = received.addingReportingOverflow(sent)
+        return sum.overflow ? .max : sum.partialValue
+    }
     public var coveredSeconds: TimeInterval = 0
     public var firstSample: Date?
     public var lastSample: Date?

@@ -12,7 +12,6 @@ struct NetworkMonitorView: View {
     @Environment(\.timeZone) private var timeZone
     @StateObject private var drafts = DeviceMonitoringDrafts()
     @State private var budgetOpen = false
-    @State private var recordsOpen = false
     @State private var interfaceSheet: DeviceSheet?
     @State private var contentWidth: CGFloat = 864
     private var compact: Bool { contentWidth < 800 }
@@ -35,6 +34,23 @@ struct NetworkMonitorView: View {
     }
 
     var body: some View {
+        Group {
+            if model.showingNetworkHistory {
+                NetworkRecordsPage(model: model) { model.showingNetworkHistory = false }
+            } else {
+                overview
+            }
+        }
+            .task {drafts.load(model);openNotificationBudget();await model.refreshNotificationPermission()}
+            .onReceive(NotificationCenter.default.publisher(for:.deskdenNotificationOpenBudget)) {note in
+                guard note.object as? DeviceStatusModel === model else {return}
+                openNotificationBudget()
+            }
+            .workbenchModal(isPresented: $budgetOpen, onRequestDismiss: { drafts.budgetCloseRequest += 1 }) { DeviceBudgetDialog(model: model, drafts: drafts) { budgetOpen = false } }
+            .workbenchModal(item: $interfaceSheet) { item in DeviceSheetView(item: item, model: model) { interfaceSheet = nil } }
+    }
+
+    private var overview: some View {
         WorkbenchScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 WBPageHeader(title: "网络监控", subtitle: "实时连接、今日记录与周期流量") {
@@ -58,20 +74,13 @@ struct NetworkMonitorView: View {
                 .background(GeometryReader { proxy in Color.clear.preference(key: NetworkContentWidth.self, value: proxy.size.width) })
                 .workbenchPageCanvas()
         }.onPreferenceChange(NetworkContentWidth.self) { contentWidth = $0 }.scrollContentBackground(.hidden).accessibilityElement(children:.contain).accessibilityIdentifier("fc.page.network")
-            .task {drafts.load(model);openNotificationBudget();await model.refreshNotificationPermission()}
-            .onReceive(NotificationCenter.default.publisher(for:.deskdenNotificationOpenBudget)) {note in
-                guard note.object as? DeviceStatusModel === model else {return}
-                openNotificationBudget()
-            }
-            .workbenchModal(isPresented: $budgetOpen, onRequestDismiss: { drafts.budgetCloseRequest += 1 }) { DeviceBudgetDialog(model: model, drafts: drafts) { budgetOpen = false } }
-            .workbenchModal(isPresented: $recordsOpen) { NetworkRecordsDialog(model: model) { recordsOpen = false } }
-            .workbenchModal(item: $interfaceSheet) { item in DeviceSheetView(item: item, model: model) { interfaceSheet = nil } }
     }
 
     private func openNotificationBudget() {
         guard NotificationDetailRequests.consumeBudget(for:model) else {return}
         modals?.prune()
-        guard modals?.isPresented != true,!budgetOpen,!recordsOpen,interfaceSheet == nil else {return}
+        guard modals?.isPresented != true,!budgetOpen,interfaceSheet == nil else {return}
+        model.showingNetworkHistory = false
         drafts.load(model);budgetOpen=true
     }
 
@@ -150,7 +159,7 @@ struct NetworkMonitorView: View {
                 cardTitle("周期流量", symbol: "calendar")
                 Text("\(model.budget.period.title) · \(DeviceTrafficDisplay.period(summary))").font(.system(size: 11)).foregroundStyle(palette.muted)
                 Spacer(minLength: 8)
-                Button { recordsOpen = true } label: { Label("流量历史", systemImage: "arrow.up.right") }.buttonStyle(WBButtonStyle(compact: true))
+                Button { model.showingNetworkHistory = true } label: { Label("流量历史", systemImage: "chevron.right") }.buttonStyle(WBButtonStyle(compact: true))
                     .accessibilityIdentifier("fc.action.network.records")
             }.frame(minHeight: 32)
             ViewThatFits(in: .horizontal) {
@@ -209,7 +218,7 @@ struct NetworkMonitorView: View {
             HStack {
                 Text("每日已记录流量")
                 Spacer()
-                legend("下载", color: palette.accent); legend("上传", color: palette.cool)
+                legend("下载", color: palette.primary); legend("上传", color: palette.warning)
             }.font(.system(size: 11)).foregroundStyle(palette.secondary)
             NetworkDailyBars(summary: summary).frame(height: 124)
             Text("\(DeviceTrafficDisplay.period(summary))\(summary.isActivePeriod ? " · 今日未结束" : " · 所选周期内记录") · — 未采集")
@@ -231,65 +240,184 @@ struct NetworkMonitorView: View {
     }
 }
 
-/// The modal host keeps this child alive; its own subscription refreshes the
-/// ledger readings without replacing the presentation or its scroll view.
-struct NetworkRecordsDialog: View {
+struct NetworkRecordsPage: View {
     @ObservedObject var model: DeviceStatusModel
     let dismiss: () -> Void
     @Environment(\.workbenchPalette) private var palette
-    @State private var detail: String = "day"
-    private var summary: DeviceTrafficSummary { model.trafficSummary }
-    private var coverageText: String {
-        "有效采集 \(DeviceFormat.duration(summary.coveredSeconds))" +
-        (summary.includesMonthlyHistory ? " · 周期总计含较早月度汇总" : "") +
-        (summary.omitsPartialArchivedMonth ? " · 部分旧记录无法拆分到所选日期" : summary.isPartialPeriod ? " · 部分时段未采集" : "")
+    @State private var scope: DeviceTrafficScope
+    @State private var granularity = DeviceTrafficHistoryGranularity.day
+    @State private var sortColumn = Column.date
+    @State private var descending = true
+    @State private var page = 0
+    private let pageSize = 8
+
+    init(model: DeviceStatusModel, dismiss: @escaping () -> Void) {
+        self.model = model
+        self.dismiss = dismiss
+        _scope = State(initialValue: model.budget.scope)
+    }
+
+    private enum Column: String, CaseIterable {
+        case date = "日期", received = "下载", sent = "上传", total = "合计", coverage = "有效采集"
+
+        var width: CGFloat? {
+            switch self { case .date: nil; case .coverage: 112; default: 78 }
+        }
+
+        func order(_ lhs: DeviceTrafficRollup, _ rhs: DeviceTrafficRollup) -> ComparisonResult {
+            func compare<T: Comparable>(_ left: T, _ right: T) -> ComparisonResult {
+                left == right ? .orderedSame : left < right ? .orderedAscending : .orderedDescending
+            }
+            switch self {
+            case .date: return compare(lhs.start, rhs.start)
+            case .received: return compare(lhs.received, rhs.received)
+            case .sent: return compare(lhs.sent, rhs.sent)
+            case .total: return compare(lhs.totalBytes, rhs.totalBytes)
+            case .coverage: return compare(lhs.coveredSeconds, rhs.coveredSeconds)
+            }
+        }
     }
 
     var body: some View {
-        DeviceDialog(title: "流量历史", dismiss: dismiss) {
-            HStack {
-                WBSelect("历史精度", selection: $detail, options: [("day", "每日明细"), ("month", "月度汇总"), ("year", "年度汇总")]).frame(width: 126)
-                    .accessibilityIdentifier("fc.network.history.granularity")
-                Spacer(); Text(detail == "day" ? DeviceTrafficDisplay.period(summary) : "全部已保留历史")
-                Text(model.budget.scope.title)
-            }.font(.system(size: 11)).foregroundStyle(palette.muted)
-            HStack { Text("日期").frame(maxWidth: .infinity, alignment: .leading); Text("下载").frame(width: 86, alignment: .trailing); Text("上传").frame(width: 86, alignment: .trailing); Text("合计").frame(width: 86, alignment: .trailing) }.font(.system(size: 11)).foregroundStyle(palette.muted)
-            WorkbenchScrollView {
-                LazyVStack(spacing: 0) {
-                    if detail == "day" {
-                    ForEach(summary.dailyUsage.filter { $0.coveredSeconds > 0 }.reversed()) { day in
-                        HStack {
-                            Text(NetworkLedgerDate.label(day.date, timeZone: summary.timeZoneIdentifier, includeYear: true)).frame(maxWidth: .infinity, alignment: .leading)
-                            Text(DeviceTrafficDisplay.adaptive(day.received)).frame(width: 86, alignment: .trailing)
-                                .accessibilityIdentifier("network-records-received-" + String(Int(day.date.timeIntervalSince1970)))
-                            Text(DeviceTrafficDisplay.adaptive(day.sent)).frame(width: 86, alignment: .trailing)
-                            Text(DeviceTrafficDisplay.adaptive(day.totalBytes)).frame(width: 86, alignment: .trailing)
-                        }.font(.system(size: 12)).monospacedDigit().frame(minHeight: 36).overlay(alignment: .bottom) { palette.line.frame(height: 1) }
-                            .accessibilityElement(children: .contain)
-                    }
-                    if !summary.dailyUsage.contains(where: { $0.coveredSeconds > 0 }) { Text(summary.hasStarted ? "此周期暂无采集记录" : "账期尚未开始").font(.system(size: 12)).foregroundStyle(palette.muted).padding(.vertical, 24) }
-                    } else {
-                        let rows = model.trafficHistory(yearly: detail == "year")
-                        ForEach(rows) { row in
-                            HStack {
-                                VStack(alignment: .leading, spacing: 3) {
-                                    Text(row.id)
-                                    Text(row.isPartial ? "部分时段已记录" : "已采集时段").font(.system(size: 11)).foregroundStyle(palette.muted)
-                                }.frame(maxWidth: .infinity, alignment: .leading)
-                                Text(row.coveredSeconds > 0 ? DeviceTrafficDisplay.adaptive(row.received) : "—").frame(width: 86, alignment: .trailing)
-                                Text(row.coveredSeconds > 0 ? DeviceTrafficDisplay.adaptive(row.sent) : "—").frame(width: 86, alignment: .trailing)
-                                Text(row.coveredSeconds > 0 ? DeviceTrafficDisplay.adaptive(row.totalBytes) : "—").frame(width: 86, alignment: .trailing)
-                            }.font(.system(size: 12)).monospacedDigit().frame(minHeight: 52)
-                                .overlay(alignment: .bottom) { palette.line.frame(height: 1) }
-                        }
-                        if rows.isEmpty { Text("尚无汇总记录").font(.system(size: 12)).foregroundStyle(palette.muted).padding(.vertical, 24) }
-                    }
+        let (total, olderHistoryExpired) = model.retainedTraffic(scope: scope)
+        let rows = model.trafficHistory(scope: scope, granularity: granularity).sorted { lhs, rhs in
+            if sortColumn != .date, (lhs.coveredSeconds > 0) != (rhs.coveredSeconds > 0) { return lhs.coveredSeconds > 0 }
+            let order = sortColumn.order(lhs, rhs)
+            if order == .orderedSame { return lhs.id > rhs.id }
+            return order == (descending ? .orderedDescending : .orderedAscending)
+        }
+        WorkbenchScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                WBPageHeader(title: "流量历史", subtitle: "按日、月或年查看已保留的采集记录",
+                             back: WBPageBack(title: "网络监控", identifier: "fc.network.history.back", escapes: true, action: dismiss)) {
+                    WBSelect("统计范围", selection: $scope, options: DeviceTrafficScope.allCases.map { ($0, $0.title) })
+                        .frame(width: 134).accessibilityIdentifier("fc.network.history.scope")
                 }
-            }.frame(maxHeight: 300)
-            Text(detail == "day" ? "\(coverageText)。未列出的日期不代表零流量；较早日期可查看月度或年度汇总。记录时区：\(summary.timeZoneIdentifier)。" : "保留最近 400 个记录日，较早数据合并为最多 120 个月汇总；年度数据由现有日／月记录合计。旧版已经丢弃的记录无法恢复，未采集时段不补算。记录时区：\(summary.timeZoneIdentifier)。")
-                .font(.system(size: 11)).foregroundStyle(palette.muted)
-                .accessibilityIdentifier("network-records-coverage")
-        } actions: { Button("完成", action: dismiss).buttonStyle(WBButtonStyle(primary: true)).keyboardShortcut(.defaultAction) }
+                VStack(alignment: .leading, spacing: 12) {
+                    WBCard(title: "已保留流量", symbol: "arrow.up.arrow.down") {
+                        HStack(spacing: 16) {
+                            metric("合计", bytes: total.totalBytes, measured: total.coveredSeconds > 0, size: 30)
+                            metric("下载", bytes: total.received, measured: total.coveredSeconds > 0)
+                            metric("上传", bytes: total.sent, measured: total.coveredSeconds > 0)
+                        }
+                    }
+                    recordsTable(rows)
+                    WBPageNote {
+                        VStack(alignment: .leading, spacing: 4) {
+                            if let error = model.lastError {
+                                Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(palette.warning)
+                            }
+                            if olderHistoryExpired { Text("此范围的部分旧记录已超出保留期限。") }
+                            Text("最近 \(DeviceNetworkLedger.maximumDailyRecords) 个记录日保留日明细，较早记录按月汇总，最多保留 \(DeviceNetworkLedger.maximumArchivedMonths) 个月度归档。")
+                            Text("睡眠、退出和采集间断期间的流量不补记。记录时区 · \(model.trafficSummary.timeZoneIdentifier)")
+                        }.fixedSize(horizontal: false, vertical: true)
+                    }.accessibilityIdentifier("network-records-coverage")
+                }
+            }.workbenchPageCanvas()
+        }.scrollContentBackground(.hidden)
+            .foregroundStyle(palette.text).accessibilityElement(children: .contain).accessibilityIdentifier("fc.page.network.history")
+            .onChange(of: granularity) { _, _ in page = 0 }
+            .onChange(of: scope) { _, _ in page = 0 }
+    }
+
+    private func metric(_ title: String, bytes: UInt64, measured: Bool, size: CGFloat = 24) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text(title).font(.system(size: 11)).foregroundStyle(palette.secondary)
+            DeviceReading(value: measured ? DeviceTrafficDisplay.adaptive(bytes) : "—", size: size)
+        }.frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func recordsTable(_ rows: [DeviceTrafficRollup]) -> some View {
+        let pages = max(1, (rows.count + pageSize - 1) / pageSize)
+        let current = min(page, pages - 1)
+        let start = current * pageSize
+        let end = min(start + pageSize, rows.count)
+        return WBCard(spacing: 0) {
+            HStack {
+                WBSegmentedChoice(selection: $granularity, options: [(.day, "每日明细"), (.month, "月度汇总"), (.year, "年度汇总")],
+                                  identifier: "fc.network.history.granularity", optionIdentifierPrefix: "fc.network.history.tab.")
+                Spacer()
+                Text("\(rows.count) 条记录").font(.system(size: 11)).foregroundStyle(palette.muted)
+            }.padding(.bottom, 10)
+            HStack(spacing: 12) {
+                ForEach(Column.allCases, id: \.self) { column in
+                    Button {
+                        descending = column == sortColumn ? !descending : true
+                        sortColumn = column
+                        page = 0
+                    } label: {
+                        HStack(spacing: 3) {
+                            Text(column.rawValue)
+                            if column == sortColumn { Image(systemName: descending ? "chevron.down" : "chevron.up").imageScale(.small) }
+                        }.frame(maxWidth: .infinity, alignment: column == .date ? .leading : .trailing)
+                    }.buttonStyle(.plain).clickableCursor().frame(width: column.width)
+                        .accessibilityLabel("按" + column.rawValue + "排序")
+                        .accessibilityValue(column == sortColumn ? (descending ? "降序" : "升序") : "")
+                }
+            }.font(.system(size: 11)).foregroundStyle(palette.secondary).frame(height: 28)
+            if rows.isEmpty {
+                Text(granularity == .day ? "此范围暂无保留的每日记录" : "此范围暂无汇总记录")
+                    .font(.system(size: 12)).foregroundStyle(palette.muted).frame(maxWidth: .infinity).padding(.vertical, 28)
+            } else {
+                ForEach(rows[start..<end]) { row in recordRow(row) }
+                if pages > 1 {
+                    HStack(spacing: 9) {
+                        Text("第 \(start + 1)–\(end) 条").foregroundStyle(palette.muted)
+                        Spacer()
+                        Button { page = current - 1 } label: { Image(systemName: "chevron.left") }
+                            .buttonStyle(WBButtonStyle(compact: true)).disabled(current == 0)
+                            .accessibilityLabel("上一页").accessibilityIdentifier("fc.network.history.previous")
+                        Text("\(current + 1) / \(pages)").monospacedDigit()
+                        Button { page = current + 1 } label: { Image(systemName: "chevron.right") }
+                            .buttonStyle(WBButtonStyle(compact: true)).disabled(current + 1 >= pages)
+                            .accessibilityLabel("下一页").accessibilityIdentifier("fc.network.history.next")
+                    }.font(.system(size: 11)).padding(.top, 10)
+                }
+            }
+        }
+    }
+
+    private func recordRow(_ row: DeviceTrafficRollup) -> some View {
+        let known = row.coveredSeconds > 0
+        let coverage = known ? DeviceFormat.duration(row.coveredSeconds) : "未采集"
+        let status = !known ? "暂无有效采集" : row.isPartial ? "部分时段已记录" : "已采集时段"
+        let format = { (bytes: UInt64) in known ? DeviceTrafficDisplay.adaptive(bytes) : "—" }
+        return HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(periodLabel(row))
+                if granularity != .day {
+                    Text(status + (row.containsArchivedDays ? " · 含月度归档" : ""))
+                        .font(.system(size: 11)).foregroundStyle(palette.muted)
+                }
+            }.frame(maxWidth: .infinity, alignment: .leading)
+            Text(format(row.received)).frame(width: Column.received.width, alignment: .trailing)
+                .accessibilityIdentifier("network-records-received-" + row.id)
+            Text(format(row.sent)).frame(width: Column.sent.width, alignment: .trailing)
+            Text(format(row.totalBytes)).frame(width: Column.total.width, alignment: .trailing)
+            Text(coverage).foregroundStyle(palette.secondary).frame(width: Column.coverage.width, alignment: .trailing).help(status)
+        }.font(.system(size: 12)).monospacedDigit().frame(height: granularity == .day ? 36 : 52)
+            .modifier(NetworkRecordHover())
+            .overlay(alignment: .bottom) { palette.line.frame(height: 1) }
+            .accessibilityElement(children: .contain)
+    }
+
+    private func periodLabel(_ row: DeviceTrafficRollup) -> String {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: model.trafficSummary.timeZoneIdentifier) ?? .current
+        switch granularity {
+        case .day: return WorkbenchDateText.full(row.start, calendar: calendar)
+        case .month: return WorkbenchDateText.yearMonth(row.start, calendar: calendar)
+        case .year: return "\(calendar.component(.year, from: row.start))年"
+        }
+    }
+}
+
+private struct NetworkRecordHover: ViewModifier {
+    @Environment(\.workbenchPalette) private var palette
+    @State private var isHovered = false
+
+    func body(content: Content) -> some View {
+        content.background(isHovered ? palette.control : .clear).onHover { isHovered = $0 }
     }
 }
 
@@ -316,9 +444,9 @@ private struct NetworkDailyBars: View {
     }
     private func record(_ date: Date) -> DeviceTrafficDay? { summary.dailyUsage.first { calendar.isDate($0.date, inSameDayAs: date) && $0.coveredSeconds > 0 } }
     var body: some View {
-        let maximumBytes = max(UInt64(1), dates.compactMap { record($0) }.map(\.totalBytes).max() ?? 0)
-        let maximum = Double(maximumBytes)
-        let maximumLabel = axisLabel(maximumBytes)
+        let maximumBytes = dates.compactMap { record($0)?.totalBytes }.max()
+        let maximum = Double(maximumBytes.map { max(1, $0) } ?? 1)
+        let maximumLabel = maximumBytes.map(axisLabel) ?? "—"
         let axisWidth = DeviceChartAxisMetrics.width(for: [maximumLabel, "0"], minimum: 32)
         HStack(alignment: .top, spacing: 9) {
             VStack(alignment: .trailing) {
@@ -337,10 +465,10 @@ private struct NetworkDailyBars: View {
                                         Spacer(minLength: 0)
                                         if let day {
                                             VStack(spacing: 0) {
-                                                palette.accent.opacity(activeDate == date ? 1 : 0.76)
+                                                palette.primary
                                                     .frame(height: max(0, geometry.size.height * Double(day.received) / maximum))
-                                                palette.cool.frame(height: max(0, geometry.size.height * Double(day.sent) / maximum))
-                                                if day.totalBytes == 0 { palette.accent.frame(height: 2) }
+                                                palette.warning.frame(height: max(0, geometry.size.height * Double(day.sent) / maximum))
+                                                if day.totalBytes == 0 { palette.primary.frame(height: 2) }
                                             }.frame(maxWidth: 36).clipShape(UnevenRoundedRectangle(topLeadingRadius: 4, topTrailingRadius: 4))
                                                 .anchorPreference(key: NetworkBarBoundsKey.self, value: .bounds) { [date: $0] }
                                         } else {
@@ -354,7 +482,7 @@ private struct NetworkDailyBars: View {
                                 .accessibilityIdentifier("fc.network.day-bar." + String(Int(date.timeIntervalSince1970)))
                             HStack(spacing: 3) {
                                 Text("\(calendar.component(.day, from: date))").lineLimit(1).fixedSize(horizontal: true, vertical: false)
-                                if calendar.isDate(date, inSameDayAs: summary.measuredAt) { Circle().fill(palette.accent).frame(width: 4, height: 4) }
+                                if calendar.isDate(date, inSameDayAs: summary.measuredAt) { Circle().fill(palette.primary).frame(width: 4, height: 4) }
                             }.font(.system(size: 11)).foregroundStyle(activeDate == date ? palette.text : palette.muted)
                                 .fixedSize(horizontal: true, vertical: false)
                                 .accessibilityElement(children: .combine)
@@ -366,10 +494,20 @@ private struct NetworkDailyBars: View {
                     GeometryReader { geometry in
                         if let date = activeDate, let anchor = anchors[date] {
                             let bounds = geometry[anchor]
-                            WBChartCallout(anchor: bounds, canvas: geometry.size,
-                                size: CGSize(width: 218, height: record(date) == nil ? 68 : 112)) {
-                                tip(date, day: record(date))
-                                    .accessibilityIdentifier("fc.network.day-tooltip")
+                            ZStack(alignment: .topLeading) {
+                                Path { path in
+                                    let base = bounds.minY - NetworkTrafficTooltipPlacement.gap - 1
+                                    path.move(to: CGPoint(x: bounds.midX - 5, y: base))
+                                    path.addLine(to: CGPoint(x: bounds.midX, y: bounds.minY))
+                                    path.addLine(to: CGPoint(x: bounds.midX + 5, y: base))
+                                    path.closeSubpath()
+                                }.fill(palette.raised)
+                                NetworkTrafficTooltipPlacement(anchor: bounds) {
+                                    tip(date, day: record(date))
+                                        .background(WorkbenchMaterialSurface(kind: .panel, radius: 8))
+                                        .accessibilityElement(children: .contain)
+                                        .accessibilityIdentifier("fc.network.day-tooltip")
+                                }
                             }
                         }
                     }.allowsHitTesting(false)
@@ -388,15 +526,23 @@ private struct NetworkDailyBars: View {
         }
     }
     private func tip(_ date: Date, day: DeviceTrafficDay?) -> some View {
-        VStack(alignment: .leading, spacing: 7) {
-            Text(NetworkLedgerDate.label(date, timeZone: summary.timeZoneIdentifier)).font(.system(size: 13, weight: .medium))
+        VStack(alignment: .leading, spacing: 4) {
+            Text(NetworkLedgerDate.label(date, timeZone: summary.timeZoneIdentifier)).fontWeight(.medium)
             if let day {
-                DeviceFact(label: "下载", value: DeviceTrafficDisplay.adaptive(day.received))
-                DeviceFact(label: "上传", value: DeviceTrafficDisplay.adaptive(day.sent))
-                DeviceFact(label: "合计", value: DeviceTrafficDisplay.adaptive(day.totalBytes))
-            } else { Text("未采集，不代表零流量。").font(.system(size: 11)).foregroundStyle(palette.secondary) }
-        }.padding(12).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            .foregroundStyle(palette.text)
+                Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 3) {
+                    tipRow("下载", day.received)
+                    tipRow("上传", day.sent)
+                    tipRow("合计", day.totalBytes)
+                }
+            } else { Text("未采集").foregroundStyle(palette.secondary) }
+        }.font(.system(size: 11)).monospacedDigit().foregroundStyle(palette.text)
+            .padding(.horizontal, 9).padding(.vertical, 6)
+    }
+    private func tipRow(_ label: String, _ value: UInt64) -> some View {
+        GridRow {
+            Text(label).foregroundStyle(palette.secondary)
+            Text(DeviceTrafficDisplay.adaptive(value)).gridColumnAlignment(.trailing)
+        }
     }
     /// The top label is the period's real maximum, in the traffic precision (现行规范 9.3).
     private func axisLabel(_ bytes: UInt64) -> String { DeviceTrafficDisplay.adaptive(bytes) }
@@ -405,11 +551,26 @@ private struct NetworkDailyBars: View {
         return day.map { "\(label) · 下载 \(DeviceTrafficDisplay.adaptive($0.received)) · 上传 \(DeviceTrafficDisplay.adaptive($0.sent)) · 合计 \(DeviceTrafficDisplay.adaptive($0.totalBytes))" } ?? "\(label) · 未采集，不代表零流量"
     }
 }
-/// Anchors to the selected column's real painted top, then keeps the tooltip
-/// within the chart canvas. It never uses the tallest column as a shared anchor.
-enum NetworkTrafficTooltipPlacement {
+/// The tooltip may extend above the plot into the space over the chart.
+struct NetworkTrafficTooltipPlacement: Layout {
+    let anchor: CGRect
+    static let gap: CGFloat = 6
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        proposal.replacingUnspecifiedDimensions()
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard let tooltip = subviews.first else { return }
+        let frame = Self.frame(anchor: anchor, canvas: bounds.size, size: tooltip.sizeThatFits(.unspecified))
+        tooltip.place(at: CGPoint(x: bounds.minX + frame.minX, y: bounds.minY + frame.minY),
+                      anchor: .topLeading, proposal: ProposedViewSize(frame.size))
+    }
+
     static func frame(anchor: CGRect, canvas: CGSize, size: CGSize) -> CGRect {
-        WBChartCalloutPlacement(anchor: anchor, canvas: canvas, size: size).frame
+        let width = min(size.width, canvas.width)
+        let x = min(max(0, anchor.midX - width / 2), canvas.width - width)
+        return CGRect(x: x, y: anchor.minY - gap - size.height, width: width, height: size.height)
     }
 }
 

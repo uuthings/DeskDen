@@ -437,58 +437,121 @@ private extension CGRect { var center: CGPoint { CGPoint(x:midX,y:midY) } }
     }
 }
 
-/// Shares the proven native modal host but owns a separate isolated device model.
-/// Real ledger publications cannot alter the workbench fixture's device or route.
-@MainActor enum NetworkRecordsDialogChecks {
-    static func run(model: WorkbenchAppModel, window: NSWindow) async -> (count: Int, failures: Int) {
+/// Exercise the workbench's actual network page with a disposable ledger.
+@MainActor enum NetworkRecordsPageChecks {
+    static func run() async -> (count: Int, failures: Int) {
         #if DEBUG
         var count = 0, failures = 0
         func check(_ value: Bool, _ message: String) {
             count += 1; if !value { failures += 1 }
             print("\(value ? "PASS" : "FAIL") \(message)")
         }
-        guard let root = window.contentView, !model.modals.isPresented, !model.confirmingQuit else {
-            check(false, "records-state checks require the already mounted isolated workbench without another modal")
-            return (count, failures)
-        }
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("deskden-cached-records-\(UUID().uuidString)")
-        let notifications = RecordsDialogCheckNotifications()
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("deskden-traffic-history-\(UUID().uuidString)")
+        let notifications = RecordsPageCheckNotifications()
         let device = DeviceStatusModel(dataDirectory: directory, notifications: notifications)
-        let modalID = UUID(); var presented = true
-        defer { presented = false; model.modals.remove(modalID); device.stop(); try? FileManager.default.removeItem(at: directory) }
-        let start = Date(timeIntervalSince1970: 1_790_000_000)
-        var accumulator = DeviceTrafficAccumulator(ledger: DeviceTrafficLedger(now: start, timeZone: TimeZone(secondsFromGMT: 0)!))
-        accumulator.ingest(wifi: ["fake": .init(received: 100, sent: 100)], ethernet: [:], at: start, maximumGap: 6)
-        accumulator.ingest(wifi: ["fake": .init(received: 1_234_100, sent: 234_100)], ethernet: [:], at: start.addingTimeInterval(2), maximumGap: 6)
-        await device.evaluateMonitoringForChecks(snapshot: DeviceSnapshot(), ledger: accumulator.ledger, at: start.addingTimeInterval(2))
-        let initial = DeviceTrafficDisplay.adaptive(device.trafficSummary.received)
-        let dismiss = { presented = false; model.modals.remove(modalID) }
-        model.modals.present(id: modalID, parentID: nil, width: 470,
-            content: AnyView(NetworkRecordsDialog(model: device, dismiss: dismiss)), requestDismiss: dismiss,
-            isStillPresented: { presented }, invalidate: { presented = false })
-        let mounted = await CachedDialogCheckAccessibility.pump(window) {
-            model.modals.top != nil && CachedDialogCheckAccessibility.text(prefix: "network-records-received-", in: root).contains(initial)
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+        let first = calendar.date(from: DateComponents(year: 2025, month: 12, day: 24, hour: 12))!
+        var accumulator = DeviceTrafficAccumulator(ledger: .init(now: first, timeZone: calendar.timeZone))
+        var received: UInt64 = 100
+        for offset in 0..<10 {
+            let start = calendar.date(byAdding: .day, value: offset, to: first)!
+            accumulator.breakContinuity()
+            accumulator.ingest(wifi: ["fixture": .init(received: received, sent: 100)], ethernet: [:], at: start, maximumGap: 6)
+            received += 1_234_000
+            accumulator.ingest(wifi: ["fixture": .init(received: received, sent: 100)], ethernet: [:], at: start.addingTimeInterval(2), maximumGap: 6)
         }
-        let identity = model.modals.top?.id
-        if !mounted { print("DETAIL network-records mounted initial=\(initial) bytes=\(device.trafficSummary.received) text=\(CachedDialogCheckAccessibility.text(prefix: "network-records-received-", in: root)) " + CachedDialogCheckAccessibility.describe(window: window, coordinator: model.modals)) }
-        check(mounted && model.modals.presentations.count == 1 && model.modals.top?.width == 470 && device.trafficSummary.received == 1_234_000,
-              "the mounted production network records dialog shows the exact initial synthetic ledger reading")
-        accumulator.ingest(wifi: ["fake": .init(received: 5_678_100, sent: 678_100)], ethernet: [:], at: start.addingTimeInterval(4), maximumGap: 6)
-        await device.evaluateMonitoringForChecks(snapshot: DeviceSnapshot(), ledger: accumulator.ledger, at: start.addingTimeInterval(4))
-        let updated = DeviceTrafficDisplay.adaptive(device.trafficSummary.received)
-        let refreshed = await CachedDialogCheckAccessibility.pump(window) {
-            let text = CachedDialogCheckAccessibility.text(prefix: "network-records-received-", in: root)
-            return text.contains(updated) && !text.contains(initial)
+        let latest = calendar.date(byAdding: .day, value: 9, to: first)!
+        await device.evaluateMonitoringForChecks(snapshot: DeviceSnapshot(), ledger: accumulator.ledger, at: latest.addingTimeInterval(2))
+        let modals = WorkbenchModalCoordinator()
+        let sizes = [CGSize(width: 1120, height: 758), CGSize(width: 960, height: 720), CGSize(width: 1728, height: 993)]
+        let window = NativeUIFixtureWindow(contentRect: CGRect(origin: .zero, size: sizes[0]), styleMask: [.borderless], backing: .buffered, defer: false)
+        let host = NSHostingView(rootView: DeviceMonitoringFormChecks.networkPage(device, size: sizes[0], light: false, modals: modals))
+        let keyBefore = NSApp.keyWindow
+        window.contentView = host; window.isReleasedWhenClosed = false; window.center()
+        defer {
+            window.orderOut(nil); window.close(); device.stop()
+            if let keyBefore, keyBefore.isVisible { keyBefore.makeKey() }
+            try? FileManager.default.removeItem(at: directory)
         }
-        if !refreshed { print("DETAIL network-records updated=\(updated) bytes=\(device.trafficSummary.received) text=\(CachedDialogCheckAccessibility.text(prefix: "network-records-received-", in: root)) " + CachedDialogCheckAccessibility.describe(window: window, coordinator: model.modals)) }
-        check(refreshed && initial != updated && model.modals.top?.id == identity && model.modals.presentations.count == 1,
-              "a real ledger publication refreshes the mounted production records text inside the same cached presentation")
-        check(!device.isSampling && device.snapshot.sampledAt == nil && notifications.requests == 0 && notifications.deliveries == 0,
-              "mounted network records checks use no sensors, permission prompts or notification deliveries")
-        model.modals.dismissTop()
-        let dismissed = await CachedDialogCheckAccessibility.pump(window) { model.modals.presentations.isEmpty && !presented }
-        check(dismissed && device.trafficSummary.received == 5_678_000,
-              "closing mounted refreshed network records leaves the measured ledger unchanged")
+        func press(_ id: String) -> Bool {
+            guard let object = CachedDialogCheckAccessibility.element(prefix: id, role: .button, in: host) else { return false }
+            let selector = NSSelectorFromString("accessibilityPerformPress")
+            guard object.responds(to: selector) else { return false }
+            typealias Press = @convention(c) (AnyObject, Selector) -> Bool
+            return unsafeBitCast(object.method(for: selector), to: Press.self)(object, selector)
+        }
+        func rowID(_ date: Date) -> String {
+            "network-records-received-" + DeviceNetworkLedger.dayKey(date, calendar: calendar)
+        }
+        func has(_ id: String) -> Bool { CachedDialogCheckAccessibility.element(prefix: id, in: host) != nil }
+        func text(_ id: String) -> String { CachedDialogCheckAccessibility.text(prefix: id, in: host) }
+        let action = "fc.action.network.records", back = "fc.network.history.back"
+        let ready = await NativeUIFixtureWindow.prepare(window: window) { has(action) }
+        let opened = ready && press(action)
+        let mounted = await CachedDialogCheckAccessibility.pump(window) { has(back) && has(rowID(latest)) }
+        check(opened && mounted && !modals.isPresented && text(rowID(latest)).contains(DeviceTrafficDisplay.adaptive(1_234_000)),
+              "the real traffic history button opens a child page showing the newest daily reading without a modal")
+        guard mounted else { return (count, failures) }
+
+        // The second page goes beyond the current January billing period.
+        let next = press("fc.network.history.next")
+        let older = await CachedDialogCheckAccessibility.pump(window) { has(rowID(first)) && !has(rowID(latest)) }
+        check(next && older, "paging reaches retained daily records outside the current billing cycle")
+        let previous = press("fc.network.history.previous")
+        let recent = await CachedDialogCheckAccessibility.pump(window) { has(rowID(latest)) }
+        check(previous && recent, "returning to the first page restores the newest retained date")
+        accumulator.ingest(wifi: ["fixture": .init(received: received + 5_000_000, sent: 100)], ethernet: [:], at: latest.addingTimeInterval(4), maximumGap: 6)
+        await device.evaluateMonitoringForChecks(snapshot: DeviceSnapshot(), ledger: accumulator.ledger, at: latest.addingTimeInterval(4))
+        let updated = DeviceTrafficDisplay.adaptive(6_234_000)
+        let refreshed = await CachedDialogCheckAccessibility.pump(window) { text(rowID(latest)).contains(updated) }
+        check(refreshed && !modals.isPresented, "a ledger publication updates the existing daily row without reopening traffic history")
+        for tab in [1, 2, 0] {
+            let id = "fc.network.history.tab.\(tab)"
+            let clicked = press(id)
+            let selected = await CachedDialogCheckAccessibility.pump(window) {
+                let rollupID = "network-records-received-" + (tab == 1 ? "2026-01" : "2026")
+                let showsRecords = tab == 0 ? has(rowID(latest))
+                    : !has(rowID(latest)) && text(rollupID).contains(DeviceTrafficDisplay.adaptive(7_468_000))
+                return text(id).contains("已选择") && showsRecords
+            }
+            check(clicked && selected, "traffic history selects granularity \(tab) and replaces the corresponding records")
+        }
+        for size in sizes {
+            for light in [true, false] {
+                host.rootView = DeviceMonitoringFormChecks.networkPage(device, size: size, light: light, modals: modals)
+                window.setContentSize(size)
+                let contained = await CachedDialogCheckAccessibility.pump(window) {
+                    guard has(rowID(latest)), let button = CachedDialogCheckAccessibility.element(prefix: back, role: .button, in: host),
+                          let row = CachedDialogCheckAccessibility.element(prefix: rowID(latest), in: host) else { return false }
+                    let bounds = window.convertToScreen(host.convert(host.bounds, to: nil))
+                    return [button, row].allSatisfy { object in
+                        guard object.responds(to: NSSelectorFromString("accessibilityFrame")),
+                              let frame = object.value(forKey: "accessibilityFrame") as? NSValue else { return false }
+                        return frame.rectValue.width > 0 && bounds.contains(frame.rectValue)
+                    }
+                }
+                let name = "network-history-\(Int(size.width))x\(Int(size.height))-\(light ? "light" : "dark")"
+                check(contained, "\(name) lays out its back button and retained traffic row inside the viewport")
+                if ProcessInfo.processInfo.environment["DESKDEN_HOVER_VISUAL_DIR"] != nil {
+                    check(DeviceMonitoringFormChecks.captureNetworkEvidence(host, name: name), "\(name) exports its native page")
+                }
+            }
+        }
+        let returned = press(back)
+        let overview = await CachedDialogCheckAccessibility.pump(window) { has(action) && !has(back) }
+        check(returned && overview && !modals.isPresented, "the traffic history back action restores the network overview")
+        let reopened = press(action)
+        let backMounted = await CachedDialogCheckAccessibility.pump(window) { has(back) }
+        if reopened, backMounted, let escape = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
+                characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53) {
+            NSApp.sendEvent(escape)
+        }
+        let escaped = await CachedDialogCheckAccessibility.pump(window) { has(action) && !has(back) }
+        check(reopened && backMounted && escaped, "Escape returns the focused history page to its network overview")
+        check(!device.isSampling && notifications.requests == 0 && notifications.deliveries == 0,
+              "browsing traffic records uses the saved ledger without starting sensors or requesting permission")
         return (count, failures)
         #else
         return (0, 0)
@@ -596,7 +659,7 @@ private extension CGRect { var center: CGPoint { CGPoint(x:midX,y:midY) } }
         return condition()
     }
 }
-@MainActor private final class RecordsDialogCheckNotifications: DeviceNotificationProviding {
+@MainActor private final class RecordsPageCheckNotifications: DeviceNotificationProviding {
     var requests = 0, deliveries = 0
     func permission() async -> DeviceNotificationPermission { .denied }
     func requestPermission() async throws -> Bool { requests += 1; return false }

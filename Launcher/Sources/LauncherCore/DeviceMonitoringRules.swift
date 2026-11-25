@@ -240,31 +240,62 @@ public struct DeviceTrafficLedger: Codable, Equatable, Sendable {
     }
 
     public func history(scope: DeviceTrafficScope, yearly: Bool, at date: Date) -> [DeviceTrafficRollup] {
-        let ledger = scopes[scope] ?? .init(now: startedAt), c = calendar
-        var months = ledger.archivedMonths.mapValues { $0.totals }
-        for (key, day) in ledger.days {
-            let month = String(key.prefix(7))
-            if months[month] == nil { months[month] = day } else { months[month]?.merge(day) }
-        }
+        history(scope: scope, granularity: yearly ? .year : .month, at: date)
+    }
+
+    public func history(scope: DeviceTrafficScope, granularity: DeviceTrafficHistoryGranularity, at date: Date) -> [DeviceTrafficRollup] {
+        guard let ledger = scopes[scope] else { return [] }
+        let calendar = self.calendar
         var buckets: [String: DeviceNetworkDay] = [:]
-        for (month, value) in months {
-            let key = yearly ? String(month.prefix(4)) : month
-            if buckets[key] == nil { buckets[key] = value } else { buckets[key]?.merge(value) }
+        var archivedKeys = Set<String>()
+        if granularity != .day {
+            for (month, archive) in ledger.archivedMonths {
+                let key = String(month.prefix(granularity.keyLength))
+                buckets[key, default: DeviceNetworkDay()].merge(archive.totals)
+                archivedKeys.insert(key)
+            }
+        }
+        for (day, record) in ledger.days {
+            let key = String(day.prefix(granularity.keyLength))
+            buckets[key, default: DeviceNetworkDay()].merge(record)
         }
         return buckets.keys.sorted(by: >).compactMap { key in
             let parts = key.split(separator: "-").compactMap { Int($0) }
-            guard let year = parts.first,
-                  let start = DeviceBudgetDate(year: year, month: yearly ? 1 : (parts.count == 2 ? parts[1] : 0), day: 1).date(in: c),
-                  let end = c.date(byAdding: yearly ? .year : .month, value: 1, to: start), let total = buckets[key] else { return nil }
+            guard let year = parts.first, let total = buckets[key],
+                  let start = DeviceBudgetDate(year: year, month: parts.count > 1 ? parts[1] : 1,
+                                               day: parts.count > 2 ? parts[2] : 1).date(in: calendar),
+                  let end = calendar.date(byAdding: granularity.component, value: 1, to: start) else { return nil }
             let expected = max(0, min(end, date).timeIntervalSince(start))
-            return .init(id: key, received: total.received, sent: total.sent, coveredSeconds: total.coveredSeconds,
+            return .init(id: key, start: start, containsArchivedDays: archivedKeys.contains(key),
+                         received: total.received, sent: total.sent, coveredSeconds: total.coveredSeconds,
                          isPartial: startedAt > start || total.excludedIntervals > 0 || total.coveredSeconds + 15 < expected)
         }
+    }
+
+    /// Includes compacted months and retained days exactly once, regardless of the displayed granularity.
+    public func retainedTotal(scope: DeviceTrafficScope) -> DeviceNetworkDay {
+        guard let ledger = scopes[scope] else { return DeviceNetworkDay() }
+        var total = DeviceNetworkDay()
+        for day in ledger.days.values { total.merge(day) }
+        for month in ledger.archivedMonths.values { total.merge(month.totals) }
+        return total
+    }
+}
+
+public enum DeviceTrafficHistoryGranularity: CaseIterable, Sendable {
+    case day, month, year
+    fileprivate var keyLength: Int {
+        switch self { case .day: 10; case .month: 7; case .year: 4 }
+    }
+    fileprivate var component: Calendar.Component {
+        switch self { case .day: .day; case .month: .month; case .year: .year }
     }
 }
 
 public struct DeviceTrafficRollup: Identifiable, Equatable, Sendable {
     public var id: String
+    public var start: Date
+    public var containsArchivedDays: Bool
     public var received: UInt64
     public var sent: UInt64
     public var coveredSeconds: TimeInterval

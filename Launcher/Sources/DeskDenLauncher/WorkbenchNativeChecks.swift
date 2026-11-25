@@ -72,8 +72,6 @@ enum WorkbenchNativeChecks {
                 checks += messageRefresh.count; failures += messageRefresh.failures
                 let processDialog = await DeviceProcessDialogChecks.run(model:model,window:window)
                 checks += processDialog.count; failures += processDialog.failures
-                let recordsDialog = await NetworkRecordsDialogChecks.run(model:model,window:window)
-                checks += recordsDialog.count; failures += recordsDialog.failures
                 let nativeCancel = await WorkbenchCancelOperationChecks.run(model:model,workbench:workbench,owner:owner)
                 checks += nativeCancel.count; failures += nativeCancel.failures
             }

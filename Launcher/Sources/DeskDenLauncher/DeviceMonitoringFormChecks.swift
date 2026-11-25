@@ -54,13 +54,15 @@ import LauncherCore
         let selectedDay = NetworkBudgetDateSelection.replacing(.day, with: 15, in: januaryEnd, calendar: calendar)
         check(DeviceBudgetDate(selectedDay, calendar: calendar) == .init(year: 2026, month: 1, day: 15),
               "budget day dropdown changes the chosen civil day without replacing its year or month")
-        let canvas = CGSize(width: 420, height: 154), tooltip = CGSize(width: 218, height: 112)
-        let tallTip = NetworkTrafficTooltipPlacement.frame(anchor: CGRect(x: 8, y: 0, width: 20, height: 130), canvas: canvas, size: tooltip)
-        let middleTip = NetworkTrafficTooltipPlacement.frame(anchor: CGRect(x: 390, y: 60, width: 20, height: 70), canvas: canvas, size: tooltip)
-        check(CGRect(origin: .zero, size: canvas).contains(tallTip) && CGRect(origin: .zero, size: canvas).contains(middleTip) && !tallTip.contains(CGPoint(x: 18, y: 0)) && !middleTip.contains(CGPoint(x: 400, y: 60)),
-              "network hover details stay inside the chart without obscuring either edge-column anchor")
-        check(tallTip.minY != middleTip.minY,
-              "network hover details use each column's painted height rather than one shared tallest-column anchor")
+        let canvas = CGSize(width: 420, height: 124), tooltip = CGSize(width: 108, height: 82)
+        for anchor in [CGRect(x: 0, y: 0, width: 20, height: 100),
+                       CGRect(x: 198, y: 41, width: 20, height: 59),
+                       CGRect(x: 400, y: 98, width: 20, height: 2)] {
+            let frame = NetworkTrafficTooltipPlacement.frame(anchor: anchor, canvas: canvas, size: tooltip)
+            check(frame.maxY < anchor.minY && frame.minX >= 0 && frame.maxX <= canvas.width
+                    && frame.minX <= anchor.midX && frame.maxX >= anchor.midX && frame.size == tooltip,
+                  "traffic details fit their content above the painted column, including both horizontal edges at x=\(anchor.midX)")
+        }
         drafts.budget.anchor = calendar.date(from: DateComponents(year: 2026, month: 10, day: 15))!
         await drafts.saveBudget(model)
         check(model.budget.cycleAnchor == .init(year: 2026, month: 10, day: 15), "billing anchor date saves without conversion into the machine's current timezone")
@@ -147,6 +149,8 @@ import LauncherCore
         drafts.budget = savedDraft
         let budgetControl = await checkBudgetControl(model: model, drafts: drafts)
         count += budgetControl.count; failures += budgetControl.failures
+        let records = await NetworkRecordsPageChecks.run()
+        count += records.count; failures += records.failures
         let networkHover = await checkNetworkHover()
         count += networkHover.count; failures += networkHover.failures
         print("Device monitoring form checks: \(count - failures)/\(count) passed")
@@ -248,7 +252,7 @@ import LauncherCore
         let first = calendar.date(from: DateComponents(year: 2026, month: 10, day: 21, hour: 12))!
         var accumulator = DeviceTrafficAccumulator(ledger: .init(now: first, timeZone: calendar.timeZone))
         var received: UInt64 = 100, sent: UInt64 = 100
-        let totals: [UInt64] = [50_000_000, 200_000_000, 20_000_000, 80_000_000]
+        let totals: [UInt64] = [0, 200_000_000, 20_000_000, 80_000_000]
         for (index, total) in totals.enumerated() {
             let start = calendar.date(byAdding: .day, value: index, to: first)!
             accumulator.breakContinuity()
@@ -264,9 +268,7 @@ import LauncherCore
         let lowDate = calendar.startOfDay(for: calendar.date(byAdding: .day, value: 2, to: first)!)
         let highID = "fc.network.day-bar." + String(Int(highDate.timeIntervalSince1970))
         let lowID = "fc.network.day-bar." + String(Int(lowDate.timeIntervalSince1970))
-        let host = NSHostingView(rootView: NetworkMonitorView(model: model)
-            .workbenchThemeEnvironment(theme: .qingbiMist, opacity: 0.70, backgroundMotion: false)
-            .preferredColorScheme(.dark).nativeCheckAccessibility())
+        let host = NSHostingView(rootView: networkPage(model, size: window.frame.size, light: false))
         window.contentView = host
         let mounted = await NativeUIFixtureWindow.prepare(window: window) {
             networkFrame(highID, in: host) != nil && networkFrame(lowID, in: host) != nil
@@ -281,15 +283,15 @@ import LauncherCore
             try? await Task.sleep(for: .milliseconds(160)); host.layoutSubtreeIfNeeded(); window.displayIfNeeded()
         }
         func waitForTip(_ date: Date) async -> NSRect? {
-            let formatter = DateFormatter(); formatter.locale = Locale(identifier: "zh_CN"); formatter.timeZone = calendar.timeZone; formatter.dateFormat = "M 月 d 日"
-            let dateText = formatter.string(from: date)
+            let barID = "fc.network.day-bar." + String(Int(date.timeIntervalSince1970))
             let deadline = ContinuousClock.now.advanced(by: .seconds(2))
             repeat {
                 host.layoutSubtreeIfNeeded(); window.displayIfNeeded()
-                let hasDate = networkObjects(host).contains { object in
-                    ["accessibilityLabel", "accessibilityValue"].contains { field in networkString(field, from: object) == dateText }
+                let activeBar = networkObjects(host).contains { object in
+                    networkString("accessibilityIdentifier", from: object) == barID
+                        && networkString("accessibilityValue", from: object) == "正在显示明细"
                 }
-                if hasDate, let frame = networkFrame("fc.network.day-tooltip", in: host) { return frame }
+                if activeBar, let frame = networkFrame("fc.network.day-tooltip", in: host) { return frame }
                 try? await Task.sleep(for: .milliseconds(25))
             } while ContinuousClock.now < deadline
             return nil
@@ -307,21 +309,60 @@ import LauncherCore
         let lowTip = await waitForTip(lowDate)
         check(lowTip != nil, "moving the OS pointer to the low column replaces the tooltip with that day's details without a click")
         let hostBounds = window.convertToScreen(host.convert(host.bounds, to: nil))
-        let barBounds = networkObjects(host).compactMap { object -> NSRect? in
-            guard let identifier = networkString("accessibilityIdentifier", from: object),
-                  identifier.hasPrefix("fc.network.day-bar.") else { return nil }
-            return networkObjectFrame(object)
-        }.reduce(NSRect.null) { $0.union($1) }
-        // A full bar target excludes the day-label line beneath it. Its actual
-        // plot bounds plus that short label line are the chart canvas.
-        let chartBounds = NSRect(x: barBounds.minX, y: barBounds.minY - 24, width: barBounds.width, height: barBounds.height + 24)
+        // AX frames use screen coordinates (Y increases upwards). The fixture's
+        // low column contains exactly one tenth of the tallest column's bytes.
+        let lowPaintedTop = low.minY + low.height * 0.1
         check(highTip.flatMap { h in lowTip.map { l in
-            abs(h.minY - l.minY) > 8 && hostBounds.contains(h) && hostBounds.contains(l) &&
-                chartBounds.insetBy(dx: -1, dy: -1).contains(h) && chartBounds.insetBy(dx: -1, dy: -1).contains(l)
-        } } == true, "actual high and low hover panels follow different painted heights and remain inside chart and window bounds")
-        print("DETAIL network real hover highBar=\(high) lowBar=\(low) highTip=\(String(describing: highTip)) lowTip=\(String(describing: lowTip)) chart=\(chartBounds)")
+            h.minY >= high.maxY - 1 && l.minY >= lowPaintedTop - 1 && h.minY > l.minY + 8
+                && max(h.width, l.width) < 160 && hostBounds.contains(h) && hostBounds.contains(l)
+        } } == true, "compact native hover panels sit above the selected painted columns and inside the window")
+        print("DETAIL network real hover highBar=\(high) lowBar=\(low) highTip=\(String(describing: highTip)) lowTip=\(String(describing: lowTip))")
         if ProcessInfo.processInfo.environment["DESKDEN_HOVER_VISUAL_DIR"] != nil {
             check(captureNetworkEvidence(host, name: "network-hover-low"), "low-column native hover exports its actual chart screenshot")
+        }
+        // The high and low bars above already exercised the OS hover path.
+        // Pin the same production tooltip through its accessible button for
+        // the remaining data/size cases, including windows wider than a screen.
+        await move(NSPoint(x: visible.minX + 1, y: visible.maxY - 1))
+        func select(_ date: Date) -> Bool {
+            let id = "fc.network.day-bar." + String(Int(date.timeIntervalSince1970))
+            let selector = NSSelectorFromString("accessibilityPerformPress")
+            guard let object = networkObjects(host).first(where: {
+                networkString("accessibilityIdentifier", from: $0) == id && $0.responds(to: selector)
+            }) else { return false }
+            if networkString("accessibilityValue", from: object) == "正在显示明细" { return true }
+            typealias Press = @convention(c) (AnyObject, Selector) -> Bool
+            return unsafeBitCast(object.method(for: selector), to: Press.self)(object, selector)
+        }
+        let idleDate = calendar.startOfDay(for: first)
+        let missingDate = calendar.date(byAdding: .day, value: -1, to: idleDate)!
+        for (date, expected) in [(idleDate, DeviceTrafficDisplay.adaptive(0)), (missingDate, "未采集")] {
+            let id = "fc.network.day-bar." + String(Int(date.timeIntervalSince1970))
+            let selected = select(date)
+            let tip = await waitForTip(date)
+            let description = networkObjects(host).first { networkString("accessibilityIdentifier", from: $0) == id }
+                .flatMap { networkString("accessibilityLabel", from: $0) }
+            check(selected && tip != nil && description?.contains(expected) == true,
+                  "selecting a measured zero or a missing day reports its actual status: \(expected)")
+        }
+        let sizes = [CGSize(width: 1120, height: 758), CGSize(width: 960, height: 720), CGSize(width: 1728, height: 993)]
+        for size in sizes {
+            for light in [true, false] {
+                host.rootView = networkPage(model, size: size, light: light)
+                window.setContentSize(size); window.center()
+                host.layoutSubtreeIfNeeded(); window.displayIfNeeded()
+                try? await Task.sleep(for: .milliseconds(70))
+                let bar = networkFrame(highID, in: host)
+                let selected = select(highDate)
+                let tip = await waitForTip(highDate)
+                let bounds = window.convertToScreen(host.convert(host.bounds, to: nil))
+                let name = "network-chart-\(Int(size.width))x\(Int(size.height))-\(light ? "light" : "dark")"
+                check(selected && bar.flatMap { bar in tip.map { $0.minY >= bar.maxY - 1 && $0.width < 160 && bounds.contains($0) } } == true,
+                      "\(name) keeps the compact native tooltip above the tallest column")
+                if ProcessInfo.processInfo.environment["DESKDEN_HOVER_VISUAL_DIR"] != nil {
+                    check(captureNetworkEvidence(host, name: name), "\(name) exports its native chart detail")
+                }
+            }
         }
         check(!model.isSampling && model.trafficSummary == originalSummary && notifications.requests == 0,
               "native chart hover neither starts sensors nor changes measured totals or requests permissions")
@@ -329,6 +370,18 @@ import LauncherCore
         #else
         return (0, 0)
         #endif
+    }
+
+    static func networkPage(_ device: DeviceStatusModel, size: CGSize, light: Bool,
+                            modals: WorkbenchModalCoordinator? = nil) -> some View {
+        let metrics = WorkbenchShellMetrics(viewport: size)
+        return NetworkMonitorView(model: device)
+            .environment(\.workbenchModals, modals)
+            .environment(\.workbenchPageWidth, metrics.pageWidth)
+            .environment(\.workbenchPageInsets, .init(top: 24, leading: metrics.contentGutter, bottom: 24, trailing: metrics.contentGutter))
+            .padding(.top, metrics.chromeHeight).padding(1)
+            .workbenchThemeEnvironment(theme: .qingbiMist, opacity: 0.70, backgroundMotion: false, appearance: light ? .light : .dark)
+            .nativeCheckAccessibility()
     }
 
     private static func postNetworkPointer(_ point: CGPoint) {
@@ -356,7 +409,7 @@ import LauncherCore
     private static func networkFrame(_ id: String, in host: NSView) -> NSRect? {
         networkObjects(host).filter { networkString("accessibilityIdentifier", from: $0) == id }.compactMap(networkObjectFrame).max { $0.width * $0.height < $1.width * $1.height }
     }
-    private static func captureNetworkEvidence(_ host: NSView, name: String) -> Bool {
+    static func captureNetworkEvidence(_ host: NSView, name: String) -> Bool {
         guard let path = ProcessInfo.processInfo.environment["DESKDEN_HOVER_VISUAL_DIR"],
               let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { return false }
         host.cacheDisplay(in: host.bounds, to: bitmap)

@@ -134,6 +134,7 @@ struct WorkbenchAuditEntry:Codable,Identifiable {
         if route == .vault && next != .vault { vault.lock(reason:"离开私密资料") }
         if next == .settings, route != .settings {settingsReturnRoute=route}
         if destination == .cards { settingsTab = .widgets }
+        if route == .network, next != .network { device.showingNetworkHistory = false }
         route=next;updateSamplingVisibility()
     }
     /// A primary-navigation selection is a fresh module entry. Internal links
@@ -182,7 +183,8 @@ struct WorkbenchAuditEntry:Codable,Identifiable {
             vault.closeProtection()
         case .settings:
             settingsTab=destination == .cards ? .widgets:.general;launcherSection=0
-        case .overview,.network,.cards:break
+        case .network: device.showingNetworkHistory = false
+        case .overview,.cards:break
         }
         return true
     }
@@ -300,6 +302,7 @@ struct WorkbenchAuditEntry:Codable,Identifiable {
         if brandMenuPresented {brandMenuPresented=false;return true}
         return false
     }
+        if route == .network, device.showingNetworkHistory {device.showingNetworkHistory=false;return true}
     @discardableResult func requestQuit()->Bool {
         guard !quitting else {return true};revealWindow?()
         if let sheet=hostWindow?.attachedSheet {hostWindow?.makeKeyAndOrderFront(nil);sheet.makeKeyAndOrderFront(nil);return false}
