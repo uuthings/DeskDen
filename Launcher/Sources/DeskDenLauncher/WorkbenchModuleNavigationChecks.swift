@@ -29,6 +29,11 @@ import LauncherCore
             model.selectModule(.cleaning)
             check(model.selectModule(.device) && model.deviceDetail == nil,
                   "device → processes → cleaning → device returns to the device overview")
+            model.openMiniCard(.cpu)
+            check(model.route == .device && model.deviceDetail == .cpu && model.requestedReadingReturnTitle == "返回设备状态",
+                  "the Mini CPU card opens CPU usage detail with Device as its parent")
+            model.openMiniCard(.capacity)
+            check(model.route == .device && model.deviceDetail == nil, "the combined Mini capacity card opens the Device overview")
             model.openDeviceReading(.thermal, fromMini: true)
             check(model.route == .device && model.deviceDetail == .thermal && model.requestedReadingReturnTitle == "返回设备状态",
                   "Mini hardware deep links retain their detail and logical parent")

@@ -216,6 +216,7 @@ struct WorkbenchTopEntryInput {
         var value = preferences
         value.cardOrder = WorkbenchMiniCardID.builtIn
         value.visibleCards = WorkbenchMiniCardID.defaultVisible
+        value.optedInProviders = []
         value.usesDefaultLayout = true
         value.showDate = true; value.showWeather = true; value.showSeconds = false
         save(value, dismiss: false)
@@ -223,12 +224,18 @@ struct WorkbenchTopEntryInput {
     var availableMiniCards: [WorkbenchMiniCardID] {
         WorkbenchMiniCardID.builtIn + (owner?.workbenchController?.model.providerUsage.sources.map { .provider($0.id) } ?? []) + (owner?.workbenchController?.model.apiBalance.sources.map { .apiBalance($0.id) } ?? [])
     }
+    private var optInMiniCards: Set<WorkbenchMiniCardID> {
+        Set(owner?.workbenchController?.model.providerUsage.sources.filter { $0.kind == .iproyal }.map { .provider($0.id) } ?? [])
+    }
+    var visibleMiniCards: [WorkbenchMiniCardID] {
+        preferences.activeCards(available: availableMiniCards, requiringOptIn: optInMiniCards)
+    }
     func miniCardTitle(_ card: WorkbenchMiniCardID) -> String {
         owner?.workbenchController?.model.providerUsage.sources.first { $0.id == card.providerID }?.name ?? owner?.workbenchController?.model.apiBalance.sources.first { $0.id == card.apiBalanceID }?.name ?? card.title
     }
     func setMiniCard(_ card: WorkbenchMiniCardID, visible: Bool) {
         guard availableMiniCards.contains(card) else { return }
-        var value = preferences; value.materializeLayout(available: availableMiniCards); value.setCard(card, visible: visible)
+        var value = preferences; value.materializeLayout(available: availableMiniCards, requiringOptIn: optInMiniCards); value.setCard(card, visible: visible, requiresOptIn: optInMiniCards.contains(card))
         save(value, dismiss: false)
     }
     func setMiniHeader(date: Bool, weather: Bool) {
@@ -241,11 +248,12 @@ struct WorkbenchTopEntryInput {
     }
     func moveMiniCard(_ card: WorkbenchMiniCardID, target: WorkbenchMiniCardID, after: Bool) {
         guard availableMiniCards.contains(card), availableMiniCards.contains(target) else { return }
-        var value = preferences; value.materializeLayout(available: availableMiniCards); value.moveCard(card, relativeTo: target, after: after)
+        var value = preferences; value.materializeLayout(available: availableMiniCards, requiringOptIn: optInMiniCards); value.moveCard(card, relativeTo: target, after: after)
         save(value, dismiss: false)
     }
     @discardableResult func saveMiniLayout(_ layout: WorkbenchTopEntryPreferences) -> Bool {
         var value = preferences
+        value.optedInProviders = layout.optedInProviders
         value.cardOrder = layout.cardOrder; value.visibleCards = layout.visibleCards; value.usesDefaultLayout = layout.usesDefaultLayout
         value.showDate = layout.showDate; value.showWeather = layout.showWeather; value.showSeconds = layout.showSeconds
         do { try store.save(value); preferences = value; error = nil; updateMiniConsumers(); return true }
@@ -382,7 +390,7 @@ struct WorkbenchTopEntryInput {
         panel.setAccessibilityLabel("DeskDen 灵动岛")
         panel.appearance = NSAppearance(named: Palette.isLight ? .aqua : .darkAqua)
         let notchWidth = hardwareNotchWidth(on: screen)
-        let size = WorkbenchMiniLayout.size(cards: preferences.activeCards(available: availableMiniCards),
+        let size = WorkbenchMiniLayout.size(cards: visibleMiniCards,
                                             screenWidth: screen.frame.width, safeTop: screen.safeAreaInsets.top,
                                             notchWidth: notchWidth)
         if islandScreen !== screen || islandSurface?.expandedSize != size {
@@ -428,26 +436,7 @@ struct WorkbenchTopEntryInput {
         let host = NSHostingView(rootView: WorkbenchMiniView(model: model, controller: self, openedAt: miniOpenedAt,
             safeTop: screen.safeAreaInsets.top, notchWidth: hardwareNotchWidth(on: screen), open: { [weak self] card in
                 guard let self else { return }
-                if let model = self.owner?.workbenchController?.model {
-                    switch card {
-                    case .codex, .claude:
-                        if !model.modals.isPresented, !model.usagePresentation.blocksNavigation {
-                            model.openUsageOverview()
-                            if model.route == .ai { model.ai.show(.provider(card == .codex ? .codex : .claude)) }
-                        }
-                    case .traffic, .network: model.selectModule(.network)
-                    case .disk: model.selectModule(.cleaning)
-                    case .memory: model.openDeviceReading(.memory, fromMini: true)
-                    case .thermal: model.openDeviceReading(.thermal, fromMini: true)
-                    case .todo: model.selectModule(.calendar)
-                    default:
-                        if let id = card.providerID { model.openProviderUsage(id) }
-                        else if let id = card.apiBalanceID, !model.modals.isPresented, !model.usagePresentation.blocksNavigation {
-                            model.openUsageOverview()
-                            if model.route == .ai { model.usagePresentation.selectedAPIID = id }
-                        }
-                    }
-                }
+                self.owner?.workbenchController?.model.openMiniCard(card)
                 self.owner?.showWorkbenchFromTopEntry(originFrame: self.islandPresentationFrame)
             }, openContext: { [weak self] in
                 guard let self, let owner = self.owner else { return }
@@ -465,7 +454,7 @@ struct WorkbenchTopEntryInput {
     }
     private func updateMiniConsumers() {
         guard let model = owner?.workbenchController?.model else { return }
-        let deviceVisible = summaryVisible && preferences.visibleCards.contains { [.traffic, .disk, .memory, .network, .thermal].contains($0) }
+        let deviceVisible = summaryVisible && preferences.visibleCards.contains { [.traffic, .capacity, .cpu, .network, .thermal].contains($0) }
         model.device.setQuickSummaryVisible(deviceVisible)
         if deviceVisible && !miniDeviceVisible { model.device.refresh() }
         miniDeviceVisible = deviceVisible
@@ -531,12 +520,12 @@ struct WorkbenchTopEntrySettingsRow: View {
                 }.font(.system(size: 11)).toggleStyle(.checkbox).clickableCursor().disabled(!controller.preferences.enabled)
                 LazyVGrid(columns: [.init(.adaptive(minimum: 125), alignment: .leading)], alignment: .leading, spacing: 8) {
                     ForEach(controller.availableMiniCards) { card in
-                        Toggle(controller.miniCardTitle(card), isOn: Binding(get: { controller.preferences.activeCards(available: controller.availableMiniCards).contains(card) },
+                        Toggle(controller.miniCardTitle(card), isOn: Binding(get: { controller.visibleMiniCards.contains(card) },
                             set: { controller.setMiniCard(card, visible: $0) }))
                             .font(.system(size: 11)).toggleStyle(.checkbox).clickableCursor()
                     }
                 }.disabled(!controller.preferences.enabled)
-                Text("默认八张卡片；小窗编辑模式支持拖动和方向键排序。城市、时区和温度单位沿用首页设置。").font(.system(size: 11)).foregroundStyle(WorkbenchStyle.secondary)
+                Text("默认显示七张内置卡片。已配置的 IPRoyal 需单独勾选。小窗编辑模式支持拖动和方向键排序。").font(.system(size: 11)).foregroundStyle(WorkbenchStyle.secondary)
             }
             if let error = controller.error { Text(error).font(.system(size: 11)).foregroundStyle(WorkbenchStyle.warning) }
         }.padding(.vertical, 17)
@@ -547,4 +536,28 @@ struct WorkbenchTopEntrySettingsRow: View {
 @MainActor private final class WorkbenchSummaryPanel: NSPanel {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
+}
+
+extension WorkbenchAppModel {
+    func openMiniCard(_ card: WorkbenchMiniCardID) {
+        switch card {
+        case .codex, .claude:
+            if !modals.isPresented, !usagePresentation.blocksNavigation {
+                openUsageOverview()
+                if route == .ai { ai.show(.provider(card == .codex ? .codex : .claude)) }
+            }
+        case .traffic, .network: selectModule(.network)
+        case .capacity: selectModule(.device)
+        case .cpu:
+            if selectModule(.device) { openDeviceReading(.cpu, fromMini: true) }
+        case .thermal: openDeviceReading(.thermal, fromMini: true)
+        case .todo: selectModule(.calendar)
+        default:
+            if let id = card.providerID { openProviderUsage(id) }
+            else if let id = card.apiBalanceID, !modals.isPresented, !usagePresentation.blocksNavigation {
+                openUsageOverview()
+                if route == .ai { usagePresentation.selectedAPIID = id }
+            }
+        }
+    }
 }

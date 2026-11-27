@@ -5,6 +5,7 @@ import LauncherCore
 /// The approved header keeps its center independent of the brand and window
 /// controls. A second expanded item is reserved for hover or keyboard focus.
 struct WorkbenchFluidNavigation: View {
+    @Environment(\.workbenchPalette) private var palette
     @ObservedObject var model: WorkbenchAppModel
     @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
     @State private var hoveredRoute: WorkbenchRoute?
@@ -85,9 +86,9 @@ struct WorkbenchFluidNavigation: View {
                     .frame(width: expanded ? 26 : 0).clipped().opacity(expanded ? 1 : 0)
                     .padding(.leading, expanded ? 7 : 0)
             }.frame(width: expanded ? 78 : 32, height: 32)
-                .foregroundStyle(expanded ? FluidNavigationColors.ink : Color.white.opacity(0.86))
-                .background(Color.white.opacity(expanded ? 0.94 : 0.028), in: Capsule())
-                .overlay(Capsule().strokeBorder(Color.white.opacity(expanded ? 1 : 0.31), lineWidth: 1))
+                .foregroundStyle(expanded ? palette.accent : Color.white.opacity(0.86))
+                .background(expanded ? palette.raised : Color.white.opacity(0.028), in: Capsule())
+                .overlay(Capsule().strokeBorder(expanded ? palette.navBorder : Color.white.opacity(0.31), lineWidth: 1))
                 .clipShape(Capsule())
                 .shadow(color: FluidNavigationColors.shadow.opacity(expanded ? 0.05 : 0), radius: 2, y: 1)
                 .contentShape(Capsule())
@@ -266,6 +267,7 @@ struct WorkbenchFluidSettingsNavigation: View {
 }
 
 private struct WorkbenchFluidSettingsTab: View {
+    @Environment(\.workbenchPalette) private var palette
     let tab: WorkbenchSettingsTab
     let selected: Bool
     var suppressMotion = false
@@ -279,8 +281,8 @@ private struct WorkbenchFluidSettingsTab: View {
                 WorkbenchNavigationIcon(symbol: tab.symbol, size: 15)
                 Text(tab.title).font(.system(size: 12, weight: selected ? .medium : .regular))
             }.padding(.horizontal, 12).frame(height: 32)
-                .foregroundStyle(selected || hovered || focused ? FluidNavigationColors.ink : .white)
-                .background(Color.white.opacity(selected || hovered || focused ? 0.94 : 0.05), in: Capsule())
+                .foregroundStyle(selected || hovered || focused ? palette.accent : .white)
+                .background(selected || hovered || focused ? palette.raised : Color.white.opacity(0.05), in: Capsule())
                 .overlay(Capsule().strokeBorder(Color.white.opacity(0.31), lineWidth: 1))
                 .contentShape(Capsule())
         }.buttonStyle(FluidNavigationButtonStyle(suppressMotion: suppressMotion)).focused($focused).focusEffectDisabled().onHover { hovered = $0 }
@@ -319,13 +321,14 @@ private struct WorkbenchFluidAppearanceButton: View {
 /// The same thin, softly lit surface is shared by all circular header actions.
 /// Hover changes light within the existing circle; neither bounds nor scale move.
 private struct FluidNavigationRoundSurface: View {
+    @Environment(\.workbenchPalette) private var palette
     let highlighted: Bool
     let selected: Bool
     var body: some View {
         Circle()
             .fill(LinearGradient(colors: [
-                Color.white.opacity(selected ? 0.96 : highlighted ? 0.15 : 0.045),
-                Color.white.opacity(selected ? 0.91 : highlighted ? 0.055 : 0.018)
+                selected ? palette.raised : Color.white.opacity(highlighted ? 0.15 : 0.045),
+                selected ? palette.surface : Color.white.opacity(highlighted ? 0.055 : 0.018)
             ], startPoint: .topLeading, endPoint: .bottomTrailing))
             .overlay {
                 Circle().strokeBorder(LinearGradient(colors: [
@@ -338,6 +341,7 @@ private struct FluidNavigationRoundSurface: View {
 }
 
 private struct WorkbenchFluidRoundButton: View {
+    @Environment(\.workbenchPalette) private var palette
     let symbol: String
     let title: String
     var selected = false
@@ -355,7 +359,7 @@ private struct WorkbenchFluidRoundButton: View {
                     .id(symbol).transition(.opacity)
             }
                 .frame(width: 32, height: 32)
-                .foregroundStyle(selected ? FluidNavigationColors.ink : .white.opacity(engaged ? 1 : 0.88))
+                .foregroundStyle(selected ? palette.accent : .white.opacity(engaged ? 1 : 0.88))
                 .background { FluidNavigationRoundSurface(highlighted: engaged, selected: selected) }
                 .contentShape(Circle())
         }.buttonStyle(FluidNavigationButtonStyle(suppressMotion: suppressMotion)).focused($focused).focusEffectDisabled().onHover { hovered = $0 }

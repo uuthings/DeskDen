@@ -200,7 +200,7 @@ import LauncherCore
                             && abs((ordered.first?.minX ?? 0) - (sourceFrames.map(\.minX).min() ?? 0)) < 1
                     }
                     check(rows.count > 1 && rowsAlign, "usage \(width)/\(light): a unified grid wraps at its minimum width with 12-point gaps and aligned row starts")
-                    check(frame("fc.usage.filter", objects: objects) != nil && frame("fc.usage.sort", objects: objects) != nil
+                    check(frame("fc.usage.filter", objects: objects) != nil && frame("fc.usage.sort", objects: objects) == nil
                           && frame("fc.usage.group.service", objects: objects) == nil && frame("fc.usage.group.ai", objects: objects) == nil,
                           "usage \(width)/\(light): category filtering and sorting replace collapsible group headers")
                     let apiText = text("fc.usage.api." + apiSource.id.uuidString, objects: objects)
@@ -251,13 +251,18 @@ import LauncherCore
             await settle(host)
             check(WorkbenchRoute.ai.title == "用量与额度", "saved AI route keeps its identity with the clearer navigation title")
             check(frame("fc.usage.tokens", objects: objects(host)) != nil, "local Token records retain an independent summary entrance above the unified list")
-            _ = app.usageAppearance.setOrdering(.name, ascending: true); await settle(host)
-            check(comesBefore("fc.ai.provider.claude", "fc.ai.provider.codex", in: host), "ascending name sorting reorders actual cards in the unified grid")
-            check(press("fc.usage.sort-direction", in: host), "sort direction exposes a native action")
-            await settle(host)
-            check(!app.usageAppearance.preferences.ascending && comesBefore("fc.ai.provider.codex", "fc.ai.provider.claude", in: host),
-                  "descending name sorting reverses the visible provider order")
-            _ = app.usageAppearance.setOrdering(.added, ascending: true); await settle(host)
+            check(comesBefore("fc.ai.provider.claude", "fc.ai.provider.codex", in: host), "the grid places Claude before Codex")
+            for (key, enabled) in [(UsagePresentationSourceID.ai(.codex), { app.ai.configuration(for: .codex).enabled }),
+                                   (UsagePresentationSourceID.service(vps.id), { provider.sources.first { $0.id == vps.id }?.enabled == true }),
+                                   (UsagePresentationSourceID.api(apiSource.id), { api.sources.first { $0.id == apiSource.id }?.enabled == true })] {
+                let before = enabled()
+                check(press("fc.usage.enabled." + key, in: host), "each source exposes a collection switch")
+                await settle(host)
+                check(enabled() != before && app.usagePresentation.selectedSourceID == nil && app.usagePresentation.selectedAPIID == nil &&
+                      app.ai.destination == .overview, "toggling collection persists without opening a detail")
+                _ = press("fc.usage.enabled." + key, in: host)
+                await settle(host)
+            }
             check(press("fc.usage.configure", in: host), "overview opens unified usage configuration")
             await settle(host)
             check(app.modals.isPresented && app.usagePresentation.connectionManager != nil, "split connection manager is mounted in the shared modal host")

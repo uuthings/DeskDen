@@ -119,13 +119,53 @@ private final class FixtureHTTPProtocol: URLProtocol {
         clock.date = clock.date.addingTimeInterval(15); await client.configure(date: clock.date)
         restored.refresh(id: second.id, manual: false); await wait { !restored.refreshing.contains(second.id) }
         check(restored.state(for: second.id).refresh.lastSuccessAt == clock.date, "next source refreshes when its stagger interval expires")
-        var paused = restored.sources.first(where: { $0.id == second.id })!; paused.enabled = false
-        check(await restored.save(paused), "automatic refresh can be paused without removing connection")
+        let snapshotBeforePause = restored.state(for: second.id).snapshot
+        check(restored.setEnabled(false, id: second.id), "usage can be paused without removing its connection")
+        let pendingBeforePause = restored.state(for: second.id).refresh.pendingBytes
         let beforePaused = await client.calls
-        restored.refresh(id: second.id, manual: false)
-        check(!restored.refreshing.contains(second.id), "paused source does not start automatic query")
-        restored.refresh(id: second.id, manual: true); await wait { !restored.refreshing.contains(second.id) }
-        check(await client.calls == beforePaused + 1, "paused automatic refresh still allows an explicit manual query")
+        restored.refresh(id: second.id, manual: false); restored.refresh(id: second.id, manual: true)
+        restored.receivePhysicalTraffic(.init(epoch: clock.date, received: 9_000_000_000, sent: 0))
+        let afterPaused = await client.calls
+        check(!restored.refreshing.contains(second.id) && afterPaused == beforePaused &&
+              restored.state(for: second.id).refresh.pendingBytes == pendingBeforePause, "paused source ignores manual, automatic and physical traffic triggers")
+        var oldDraft = second; oldDraft.enabled = true; oldDraft.name = "Paused fixture"
+        check(await restored.save(oldDraft), "paused source allows a metadata-only edit")
+        let pausedReload = ProviderUsageModel(dataDirectory: root, startServices: false, client: client, credentials: credentials)
+        check(pausedReload.sources.first { $0.id == second.id }?.enabled == false &&
+              pausedReload.state(for: second.id).snapshot == snapshotBeforePause, "stale edit preserves the paused switch across reload and keeps the last reading")
+        check(restored.setEnabled(true, id: second.id), "resuming keeps the original connection")
+        restored.receivePhysicalTraffic(.init(epoch: clock.date, received: 10_000_000_000, sent: 0))
+        restored.receivePhysicalTraffic(.init(epoch: clock.date, received: 10_000_000_100, sent: 0))
+        check(restored.state(for: second.id).refresh.pendingBytes == pendingBeforePause + 100, "resuming accumulates from a fresh traffic baseline")
+        await client.configure(hold: true, date: clock.date)
+        restored.refresh(id: second.id); await wait { restored.refreshing.contains(second.id) }
+        check(restored.setEnabled(false, id: second.id) && restored.refreshing.isEmpty, "pause cancels an in-flight request immediately")
+        await client.configure(date: clock.date)
+        check(restored.state(for: second.id).snapshot == snapshotBeforePause, "a cancelled request retains the last measured snapshot")
+        check(restored.setEnabled(false, id: browser.id), "browser source can be paused")
+        let push = ProviderUsageSnapshot(sourceID: browser.id, observedAt: clock.date, usedBytes: 71, limitBytes: 1000, displayUnit: .binaryGB, sourceDescription: "fixture")
+        check(!restored.acceptBrowserSnapshot(push, for: browser.id), "paused browser pushes cannot publish readings")
+
+        let pendingDirectory = root.appendingPathComponent("paused-browser-request")
+        var lateBrowserResponse: CheckedContinuation<ProviderUsageSnapshot, Never>?
+        var browserRequestReturned = false
+        let pendingBrowser = ProviderUsageModel(dataDirectory: pendingDirectory, startServices: false,
+            client: client, credentials: credentials, browserRequest: { _ in
+                let snapshot = await withCheckedContinuation { lateBrowserResponse = $0 }
+                browserRequestReturned = true
+                return snapshot
+            }, now: { clock.date })
+        check(await pendingBrowser.save(browser), "a browser source can be saved before its first reading")
+        pendingBrowser.refresh(id: browser.id)
+        await wait { lateBrowserResponse != nil }
+        check(lateBrowserResponse != nil && pendingBrowser.setEnabled(false, id: browser.id), "pausing invalidates the outstanding browser request")
+        let restart = ProviderUsageModel(dataDirectory: pendingDirectory, startServices: false, client: client, credentials: credentials)
+        check(restart.sources.first?.enabled == false && restart.state(for: browser.id).refresh.lastAttemptAt == nil,
+              "pausing persists a clean first-attempt state before restart")
+        check(pendingBrowser.setEnabled(true, id: browser.id), "the same browser source can resume while the old request is returning")
+        lateBrowserResponse?.resume(returning: push)
+        await wait { browserRequestReturned }
+        check(browserRequestReturned && pendingBrowser.state(for: browser.id).snapshot == nil, "the pre-pause browser result cannot publish after resume")
 
         let sleepingModel = ProviderUsageModel(dataDirectory: root.appendingPathComponent("sleep"), startServices: false,
             client: client, credentials: credentials, browserRequest: { _ in try await Task.sleep(for: .seconds(30)); throw ProviderUsageFailure.cancelled }, now: { clock.date })

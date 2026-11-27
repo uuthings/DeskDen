@@ -58,8 +58,8 @@ struct NetworkMonitorView: View {
                         .accessibilityIdentifier("fc.action.network.budget")
                 }
                 VStack(spacing: 12) {
-                    liveCard
                     periodCard
+                    liveCard
                     WBPageNote {
                         HStack(alignment: .top, spacing: 16) {
                             Text("睡眠、退出和采集间断不补记流量；预算仅提醒，不限速。")
@@ -129,8 +129,8 @@ struct NetworkMonitorView: View {
     }
     private var speedReadings: some View {
         VStack(alignment: .leading, spacing: 12) {
-            liveSpeed("下载", symbol: "arrow.down", value: model.snapshot.network.downloadBytesPerSecond, color: palette.accent)
-            liveSpeed("上传", symbol: "arrow.up", value: model.snapshot.network.uploadBytesPerSecond, color: palette.cool)
+            liveSpeed("下载", symbol: "arrow.down", value: model.snapshot.network.downloadBytesPerSecond, color: palette.download)
+            liveSpeed("上传", symbol: "arrow.up", value: model.snapshot.network.uploadBytesPerSecond, color: palette.upload)
         }.frame(maxWidth: .infinity, alignment: .leading)
     }
     private func liveSpeed(_ title: String, symbol: String, value: Double?, color: Color) -> some View {
@@ -218,7 +218,7 @@ struct NetworkMonitorView: View {
             HStack {
                 Text("每日已记录流量")
                 Spacer()
-                legend("下载", color: palette.primary); legend("上传", color: palette.warning)
+                legend("下载", color: palette.download); legend("上传", color: palette.upload)
             }.font(.system(size: 11)).foregroundStyle(palette.secondary)
             NetworkDailyBars(summary: summary).frame(height: 124)
             Text("\(DeviceTrafficDisplay.period(summary))\(summary.isActivePeriod ? " · 今日未结束" : " · 所选周期内记录") · — 未采集")
@@ -237,187 +237,6 @@ struct NetworkMonitorView: View {
         var values = [(value: "automatic", title: "自动 · 物理网络")]
         if let ids = model.selectedInterfaceIDs, ids.count != 1 { values.append(("custom", "手动 · \(ids.count) 个接口")) }
         return values + model.interfaces.map { ($0.id, "\($0.name) · \($0.id)") }
-    }
-}
-
-struct NetworkRecordsPage: View {
-    @ObservedObject var model: DeviceStatusModel
-    let dismiss: () -> Void
-    @Environment(\.workbenchPalette) private var palette
-    @State private var scope: DeviceTrafficScope
-    @State private var granularity = DeviceTrafficHistoryGranularity.day
-    @State private var sortColumn = Column.date
-    @State private var descending = true
-    @State private var page = 0
-    private let pageSize = 8
-
-    init(model: DeviceStatusModel, dismiss: @escaping () -> Void) {
-        self.model = model
-        self.dismiss = dismiss
-        _scope = State(initialValue: model.budget.scope)
-    }
-
-    private enum Column: String, CaseIterable {
-        case date = "日期", received = "下载", sent = "上传", total = "合计", coverage = "有效采集"
-
-        var width: CGFloat? {
-            switch self { case .date: nil; case .coverage: 112; default: 78 }
-        }
-
-        func order(_ lhs: DeviceTrafficRollup, _ rhs: DeviceTrafficRollup) -> ComparisonResult {
-            func compare<T: Comparable>(_ left: T, _ right: T) -> ComparisonResult {
-                left == right ? .orderedSame : left < right ? .orderedAscending : .orderedDescending
-            }
-            switch self {
-            case .date: return compare(lhs.start, rhs.start)
-            case .received: return compare(lhs.received, rhs.received)
-            case .sent: return compare(lhs.sent, rhs.sent)
-            case .total: return compare(lhs.totalBytes, rhs.totalBytes)
-            case .coverage: return compare(lhs.coveredSeconds, rhs.coveredSeconds)
-            }
-        }
-    }
-
-    var body: some View {
-        let (total, olderHistoryExpired) = model.retainedTraffic(scope: scope)
-        let rows = model.trafficHistory(scope: scope, granularity: granularity).sorted { lhs, rhs in
-            if sortColumn != .date, (lhs.coveredSeconds > 0) != (rhs.coveredSeconds > 0) { return lhs.coveredSeconds > 0 }
-            let order = sortColumn.order(lhs, rhs)
-            if order == .orderedSame { return lhs.id > rhs.id }
-            return order == (descending ? .orderedDescending : .orderedAscending)
-        }
-        WorkbenchScrollView {
-            VStack(alignment: .leading, spacing: 0) {
-                WBPageHeader(title: "流量历史", subtitle: "按日、月或年查看已保留的采集记录",
-                             back: WBPageBack(title: "网络监控", identifier: "fc.network.history.back", escapes: true, action: dismiss)) {
-                    WBSelect("统计范围", selection: $scope, options: DeviceTrafficScope.allCases.map { ($0, $0.title) })
-                        .frame(width: 134).accessibilityIdentifier("fc.network.history.scope")
-                }
-                VStack(alignment: .leading, spacing: 12) {
-                    WBCard(title: "已保留流量", symbol: "arrow.up.arrow.down") {
-                        HStack(spacing: 16) {
-                            metric("合计", bytes: total.totalBytes, measured: total.coveredSeconds > 0, size: 30)
-                            metric("下载", bytes: total.received, measured: total.coveredSeconds > 0)
-                            metric("上传", bytes: total.sent, measured: total.coveredSeconds > 0)
-                        }
-                    }
-                    recordsTable(rows)
-                    WBPageNote {
-                        VStack(alignment: .leading, spacing: 4) {
-                            if let error = model.lastError {
-                                Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(palette.warning)
-                            }
-                            if olderHistoryExpired { Text("此范围的部分旧记录已超出保留期限。") }
-                            Text("最近 \(DeviceNetworkLedger.maximumDailyRecords) 个记录日保留日明细，较早记录按月汇总，最多保留 \(DeviceNetworkLedger.maximumArchivedMonths) 个月度归档。")
-                            Text("睡眠、退出和采集间断期间的流量不补记。记录时区 · \(model.trafficSummary.timeZoneIdentifier)")
-                        }.fixedSize(horizontal: false, vertical: true)
-                    }.accessibilityIdentifier("network-records-coverage")
-                }
-            }.workbenchPageCanvas()
-        }.scrollContentBackground(.hidden)
-            .foregroundStyle(palette.text).accessibilityElement(children: .contain).accessibilityIdentifier("fc.page.network.history")
-            .onChange(of: granularity) { _, _ in page = 0 }
-            .onChange(of: scope) { _, _ in page = 0 }
-    }
-
-    private func metric(_ title: String, bytes: UInt64, measured: Bool, size: CGFloat = 24) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
-            Text(title).font(.system(size: 11)).foregroundStyle(palette.secondary)
-            DeviceReading(value: measured ? DeviceTrafficDisplay.adaptive(bytes) : "—", size: size)
-        }.frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private func recordsTable(_ rows: [DeviceTrafficRollup]) -> some View {
-        let pages = max(1, (rows.count + pageSize - 1) / pageSize)
-        let current = min(page, pages - 1)
-        let start = current * pageSize
-        let end = min(start + pageSize, rows.count)
-        return WBCard(spacing: 0) {
-            HStack {
-                WBSegmentedChoice(selection: $granularity, options: [(.day, "每日明细"), (.month, "月度汇总"), (.year, "年度汇总")],
-                                  identifier: "fc.network.history.granularity", optionIdentifierPrefix: "fc.network.history.tab.")
-                Spacer()
-                Text("\(rows.count) 条记录").font(.system(size: 11)).foregroundStyle(palette.muted)
-            }.padding(.bottom, 10)
-            HStack(spacing: 12) {
-                ForEach(Column.allCases, id: \.self) { column in
-                    Button {
-                        descending = column == sortColumn ? !descending : true
-                        sortColumn = column
-                        page = 0
-                    } label: {
-                        HStack(spacing: 3) {
-                            Text(column.rawValue)
-                            if column == sortColumn { Image(systemName: descending ? "chevron.down" : "chevron.up").imageScale(.small) }
-                        }.frame(maxWidth: .infinity, alignment: column == .date ? .leading : .trailing)
-                    }.buttonStyle(.plain).clickableCursor().frame(width: column.width)
-                        .accessibilityLabel("按" + column.rawValue + "排序")
-                        .accessibilityValue(column == sortColumn ? (descending ? "降序" : "升序") : "")
-                }
-            }.font(.system(size: 11)).foregroundStyle(palette.secondary).frame(height: 28)
-            if rows.isEmpty {
-                Text(granularity == .day ? "此范围暂无保留的每日记录" : "此范围暂无汇总记录")
-                    .font(.system(size: 12)).foregroundStyle(palette.muted).frame(maxWidth: .infinity).padding(.vertical, 28)
-            } else {
-                ForEach(rows[start..<end]) { row in recordRow(row) }
-                if pages > 1 {
-                    HStack(spacing: 9) {
-                        Text("第 \(start + 1)–\(end) 条").foregroundStyle(palette.muted)
-                        Spacer()
-                        Button { page = current - 1 } label: { Image(systemName: "chevron.left") }
-                            .buttonStyle(WBButtonStyle(compact: true)).disabled(current == 0)
-                            .accessibilityLabel("上一页").accessibilityIdentifier("fc.network.history.previous")
-                        Text("\(current + 1) / \(pages)").monospacedDigit()
-                        Button { page = current + 1 } label: { Image(systemName: "chevron.right") }
-                            .buttonStyle(WBButtonStyle(compact: true)).disabled(current + 1 >= pages)
-                            .accessibilityLabel("下一页").accessibilityIdentifier("fc.network.history.next")
-                    }.font(.system(size: 11)).padding(.top, 10)
-                }
-            }
-        }
-    }
-
-    private func recordRow(_ row: DeviceTrafficRollup) -> some View {
-        let known = row.coveredSeconds > 0
-        let coverage = known ? DeviceFormat.duration(row.coveredSeconds) : "未采集"
-        let status = !known ? "暂无有效采集" : row.isPartial ? "部分时段已记录" : "已采集时段"
-        let format = { (bytes: UInt64) in known ? DeviceTrafficDisplay.adaptive(bytes) : "—" }
-        return HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 3) {
-                Text(periodLabel(row))
-                if granularity != .day {
-                    Text(status + (row.containsArchivedDays ? " · 含月度归档" : ""))
-                        .font(.system(size: 11)).foregroundStyle(palette.muted)
-                }
-            }.frame(maxWidth: .infinity, alignment: .leading)
-            Text(format(row.received)).frame(width: Column.received.width, alignment: .trailing)
-                .accessibilityIdentifier("network-records-received-" + row.id)
-            Text(format(row.sent)).frame(width: Column.sent.width, alignment: .trailing)
-            Text(format(row.totalBytes)).frame(width: Column.total.width, alignment: .trailing)
-            Text(coverage).foregroundStyle(palette.secondary).frame(width: Column.coverage.width, alignment: .trailing).help(status)
-        }.font(.system(size: 12)).monospacedDigit().frame(height: granularity == .day ? 36 : 52)
-            .modifier(NetworkRecordHover())
-            .overlay(alignment: .bottom) { palette.line.frame(height: 1) }
-            .accessibilityElement(children: .contain)
-    }
-
-    private func periodLabel(_ row: DeviceTrafficRollup) -> String {
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = TimeZone(identifier: model.trafficSummary.timeZoneIdentifier) ?? .current
-        switch granularity {
-        case .day: return WorkbenchDateText.full(row.start, calendar: calendar)
-        case .month: return WorkbenchDateText.yearMonth(row.start, calendar: calendar)
-        case .year: return "\(calendar.component(.year, from: row.start))年"
-        }
-    }
-}
-
-private struct NetworkRecordHover: ViewModifier {
-    @Environment(\.workbenchPalette) private var palette
-    @State private var isHovered = false
-
-    func body(content: Content) -> some View {
-        content.background(isHovered ? palette.control : .clear).onHover { isHovered = $0 }
     }
 }
 
@@ -465,10 +284,16 @@ private struct NetworkDailyBars: View {
                                         Spacer(minLength: 0)
                                         if let day {
                                             VStack(spacing: 0) {
-                                                palette.primary
-                                                    .frame(height: max(0, geometry.size.height * Double(day.received) / maximum))
-                                                palette.warning.frame(height: max(0, geometry.size.height * Double(day.sent) / maximum))
-                                                if day.totalBytes == 0 { palette.primary.frame(height: 2) }
+                                                palette.upload
+                                                    .frame(height: geometry.size.height * Double(day.sent) / maximum)
+                                                palette.download
+                                                    .frame(height: geometry.size.height * Double(day.received) / maximum)
+                                                    .overlay(alignment: .top) {
+                                                        if day.sent > 0 && day.received > 0 {
+                                                            Rectangle().fill(palette.surface).frame(height: 0.5)
+                                                        }
+                                                    }
+                                                if day.totalBytes == 0 { palette.download.frame(height: 2) }
                                             }.frame(maxWidth: 36).clipShape(UnevenRoundedRectangle(topLeadingRadius: 4, topTrailingRadius: 4))
                                                 .anchorPreference(key: NetworkBarBoundsKey.self, value: .bounds) { [date: $0] }
                                         } else {

@@ -43,6 +43,19 @@ import LauncherCore
             let renamed = try await model.validateAndSave(name: "Renamed fixture", key: "", editingID: added.id)
             let countAfterRename = await client.requestCount()
             check(renamed.id == added.id && renamed.credentialID == added.credentialID && countAfterRename == countBeforeRename, "a metadata-only rename retains identity and key without claiming another verification")
+            let beforeInFlight = model.state(for: added.id)
+            await client.holdNext()
+            let inFlight = Task { await model.refresh(id: added.id) }
+            for _ in 0..<200 {
+                if await client.isWaiting { break }
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            let waiting = await client.isWaiting
+            check(waiting && model.setEnabled(false, id: added.id), "balance pause cancels an outstanding query")
+            check(model.setEnabled(true, id: added.id), "resuming a balance source keeps its saved key")
+            await client.release()
+            await inFlight.value
+            check(model.refreshing.isEmpty && model.state(for: added.id) == beforeInFlight, "the pre-pause balance response cannot replace the saved reading after resume")
             let last = model.state(for: added.id).snapshot
             await client.setFailure(.authentication)
             await model.refresh(id: added.id)
@@ -64,6 +77,17 @@ import LauncherCore
             check(model.state(for: added.id).message == nil && model.state(for: added.id).rateLimitUntil == nil, "a successful refresh after the retry time clears the failed state")
             try await model.prepareForQuit(); model.resumeAfterCancelledQuit()
             check(await keys.count() == 1, "replacement cleanup leaves only its active credential")
+            let cachedBalance = model.state(for: added.id)
+            let beforePause = await client.requestCount()
+            check(model.setEnabled(false, id: added.id), "balance source can be paused independently")
+            await model.refresh(id: added.id)
+            let beforeResume = await client.requestCount()
+            check(beforePause == beforeResume && model.state(for: added.id) == cachedBalance, "paused balance rejects manual refresh while preserving its last measured state")
+            _ = try await model.validateAndSave(name: "Paused fixture", key: "", editingID: added.id)
+            let pausedReload = APIBalanceModel(dataDirectory: directory, startServices: false, client: client, credentials: keys)
+            check(pausedReload.sources.first?.enabled == false && pausedReload.state(for: added.id) == cachedBalance,
+                  "paused balance and retained state survive a metadata edit and restart")
+            check(model.setEnabled(true, id: added.id), "balance resumes without replacing credentials")
             let restored = APIBalanceModel(dataDirectory: directory, startServices: false, client: client, credentials: keys)
             check(restored.sources == model.sources && restored.state(for: added.id).snapshot == model.state(for: added.id).snapshot, "source and cached currency balances survive recreation")
             try model.remove(id: added.id); try await model.prepareForQuit()
@@ -97,8 +121,14 @@ actor BalanceFixtureClient: APIBalanceQuerying {
     private var requests = 0
     func requestCount() -> Int { requests }
     func setFailure(_ failure: APIBalanceFailure?) { self.failure = failure }
-    func fetch(configuration: APIBalanceConfiguration, secret: String) throws -> APIBalanceSnapshot {
+    private var shouldWait = false
+    private var continuation: CheckedContinuation<Void, Never>?
+    var isWaiting: Bool { continuation != nil }
+    func holdNext() { shouldWait = true }
+    func release() { shouldWait = false; continuation?.resume(); continuation = nil }
+    func fetch(configuration: APIBalanceConfiguration, secret: String) async throws -> APIBalanceSnapshot {
         requests += 1
+        if shouldWait { await withCheckedContinuation { continuation = $0 } }
         if let failure { throw failure }
         return .init(sourceID: configuration.id, isAvailable: true, balances: [.init(currency: "CNY", totalBalance: "12.30", grantedBalance: "2.00", toppedUpBalance: "10.30")])
     }

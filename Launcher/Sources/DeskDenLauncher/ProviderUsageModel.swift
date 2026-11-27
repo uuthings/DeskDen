@@ -22,7 +22,7 @@ typealias ProviderUsageBrowserRequest = @MainActor (ProviderUsageConfiguration) 
     private var document = ProviderUsageDocument()
     private var tasks: [UUID: Task<Void, Never>] = [:]
     private var generations: [UUID: UUID] = [:]
-    private var saving: Set<UUID> = []
+    @Published private(set) var saving: Set<UUID> = []
     private var timer: Task<Void, Never>?
     private var pendingSave: Task<Void, Never>?
     private var events = Set<AnyCancellable>()
@@ -67,6 +67,23 @@ typealias ProviderUsageBrowserRequest = @MainActor (ProviderUsageConfiguration) 
     deinit { timer?.cancel(); pathMonitor?.cancel(); pendingSave?.cancel(); for task in tasks.values { task.cancel() } }
 
     func state(for id: UUID) -> ProviderUsageSourceState { states[id] ?? .init() }
+    @discardableResult func setEnabled(_ enabled: Bool, id: UUID) -> Bool {
+        guard !protectedStorage, !preparingForQuit else { errorMessage = storageError ?? ProviderUsageFailure.storage.localizedDescription; return false }
+        guard !saving.contains(id) else { errorMessage = "请先完成当前来源的保存。"; return false }
+        guard let index = document.sources.firstIndex(where: { $0.id == id }) else { return false }
+        guard document.sources[index].enabled != enabled else { return true }
+        var next = document
+        next.sources[index].enabled = enabled
+        var state = state(for: id)
+        state.refresh.trafficCheckpoint = nil
+        if !enabled { clearAbandonedInitialAttempt(id, state: &state) }
+        next.states[id] = state
+        guard persist(next) else { return false }
+        if enabled { refreshDueSources() } else { cancel(id) }
+        errorMessage = nil
+        return true
+    }
+
     func receivePhysicalTraffic(_ counter: ProviderPhysicalTrafficCounter) {
         guard ProviderUsageSnapshot.validDate(counter.epoch), !protectedStorage, !preparingForQuit else { return }
         latestTraffic = counter
@@ -88,9 +105,10 @@ typealias ProviderUsageBrowserRequest = @MainActor (ProviderUsageConfiguration) 
         }) { refresh(id: source.id, manual: false) }
     }
     func refresh(id: UUID, manual: Bool = true) {
+        guard let configuration = sources.first(where: { $0.id == id }), configuration.enabled else { return }
         if manual && !online { errorMessage = "当前网络不可用，请连接网络后再刷新。"; return }
         guard !protectedStorage, !preparingForQuit, !sleeping, online,
-              !refreshing.contains(id), !saving.contains(id), let configuration = sources.first(where: { $0.id == id }), configuration.enabled || manual else { return }
+              !refreshing.contains(id), !saving.contains(id) else { return }
         var state = state(for: id)
         guard state.refresh.isDue(at: now(), policy: configuration.refreshPolicy, manual: manual, resetAt: state.snapshot?.resetsAt) else { return }
         if !manual {
@@ -103,7 +121,7 @@ typealias ProviderUsageBrowserRequest = @MainActor (ProviderUsageConfiguration) 
         guard persist(next) else { return }
         refreshing.insert(id)
         tasks[id] = Task { [weak self] in
-            guard let self else { return }
+            guard let self, !Task.isCancelled, self.generations[id] == generation else { return }
             defer { if self.generations[id] == generation { self.refreshing.remove(id); self.tasks[id] = nil } }
             do {
                 let snapshot: ProviderUsageSnapshot
@@ -113,6 +131,7 @@ typealias ProviderUsageBrowserRequest = @MainActor (ProviderUsageConfiguration) 
                 } else {
                     guard let credentialID = configuration.credentialID,
                           let secret = try await self.credentials.read(id: credentialID) else { throw ProviderUsageFailure.authentication }
+                    try Task.checkCancellation()
                     snapshot = try await self.client.fetch(configuration: configuration, secret: secret)
                 }
                 guard !Task.isCancelled, self.generations[id] == generation, self.sources.contains(where: { $0 == configuration }) else { return }
@@ -135,15 +154,17 @@ typealias ProviderUsageBrowserRequest = @MainActor (ProviderUsageConfiguration) 
             let previous = sources.first { $0.id == configuration.id }
             guard previous != nil || sources.count < 100 else { throw ProviderUsageFailure.invalidConfiguration }
             var candidate = configuration
+            if let previous { candidate.enabled = previous.enabled }
             var nextState = state(for: configuration.id)
-            if let until = nextState.refresh.rateLimitUntil, until > now() {
-                throw ProviderUsageFailure.rateLimited(retryAfter: until.timeIntervalSince(now()))
-            }
             let changedResource = previous.map { $0.kind != configuration.kind || $0.resourceID != configuration.resourceID } ?? true
+            guard !changedResource || previous == nil || candidate.enabled else { throw ProviderUsageFailure.unavailable("请先启用该来源，再更换连接资源。") }
+            let retryAt = nextState.refresh.rateLimitUntil
             if changedResource { nextState = .init(); nextState.refresh.trafficCheckpoint = latestTraffic }
             let supplied = secret?.trimmingCharacters(in: .whitespacesAndNewlines)
             if configuration.kind == .bandwagon {
                 if let supplied, !supplied.isEmpty {
+                    guard candidate.enabled else { throw ProviderUsageFailure.unavailable("请先启用该来源，再验证新的 API Key。") }
+                    if let until = retryAt, until > now() { throw ProviderUsageFailure.rateLimited(retryAfter: until.timeIntervalSince(now())) }
                     let acknowledged = nextState.refresh.pendingBytes
                     let snapshot = try await client.fetch(configuration: configuration, secret: supplied)
                     try validate(snapshot, for: configuration)
@@ -155,11 +176,10 @@ typealias ProviderUsageBrowserRequest = @MainActor (ProviderUsageConfiguration) 
                     let checkedReset = nextState.snapshot?.resetsAt
                     nextState.snapshot = snapshot; nextState.refresh.succeeded(at: now(), acknowledgedBytes: acknowledged, checkedReset: checkedReset); nextState.message = nil
                 } else {
-                    guard !changedResource, let identifier = previous?.credentialID else { throw ProviderUsageFailure.unavailable("请输入此实例的 API Key，以验证查询连接。") }
-                    candidate.credentialID = identifier
+                    guard !changedResource, let previous else { throw ProviderUsageFailure.unavailable("请输入此实例的 API Key，以验证查询连接。") }
+                    candidate.credentialID = previous.credentialID
                 }
             } else { candidate.credentialID = nil }
-            if previous?.enabled == false && candidate.enabled { nextState.refresh.trafficCheckpoint = latestTraffic }
             // Only a newly verified key or explicit browser reconnect clears authentication failure.
             var next = document
             if let index = next.sources.firstIndex(where: { $0.id == candidate.id }) { next.sources[index] = candidate }
@@ -185,7 +205,7 @@ typealias ProviderUsageBrowserRequest = @MainActor (ProviderUsageConfiguration) 
         return true
     }
     func reconnect(id: UUID) {
-        guard !protectedStorage, !preparingForQuit, let source = sources.first(where: { $0.id == id }), source.kind == .iproyal else { return }
+        guard !protectedStorage, !preparingForQuit, let source = sources.first(where: { $0.id == id }), source.kind == .iproyal, source.enabled else { return }
         if let until = state(for: id).refresh.rateLimitUntil, until > now() {
             errorMessage = ProviderUsageFailure.rateLimited(retryAfter: until.timeIntervalSince(now())).localizedDescription; return
         }
@@ -241,11 +261,15 @@ typealias ProviderUsageBrowserRequest = @MainActor (ProviderUsageConfiguration) 
         next.states[id] = state; _ = persist(next)
     }
     private func cancel(_ id: UUID) {
-        let hadRequest = tasks[id] != nil
-        generations[id] = UUID(); tasks.removeValue(forKey: id)?.cancel(); refreshing.remove(id)
-        if hadRequest, var state = document.states[id], state.refresh.lastSuccessAt == nil, state.refresh.failureCount == 0 {
-            state.refresh.lastAttemptAt = nil; document.states[id] = state; publish(); markDirty()
+        if var state = document.states[id], clearAbandonedInitialAttempt(id, state: &state) {
+            document.states[id] = state; publish(); markDirty()
         }
+        generations[id] = UUID(); tasks.removeValue(forKey: id)?.cancel(); refreshing.remove(id)
+    }
+    @discardableResult private func clearAbandonedInitialAttempt(_ id: UUID, state: inout ProviderUsageSourceState) -> Bool {
+        guard tasks[id] != nil, state.refresh.lastAttemptAt != nil, state.refresh.lastSuccessAt == nil, state.refresh.failureCount == 0 else { return false }
+        state.refresh.lastAttemptAt = nil
+        return true
     }
     private func publish() { sources = document.sources; states = document.states }
     @discardableResult private func persist(_ next: ProviderUsageDocument) -> Bool {

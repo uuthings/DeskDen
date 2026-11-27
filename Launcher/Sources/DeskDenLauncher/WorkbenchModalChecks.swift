@@ -79,6 +79,11 @@ private struct ModalLifecycleEditor:View {
             count += 1; if !value { failures += 1 }
             print("\(value ? "PASS" : "FAIL") \(message)")
         }
+        checkThemeRoles(check)
+        if CommandLine.arguments.contains("--theme-roles-only") {
+            print("Theme roles: \(count - failures)/\(count) passed")
+            return failures
+        }
         let output = ProcessInfo.processInfo.environment["DESKDEN_APPEARANCE_OUTPUT"].map { URL(fileURLWithPath: $0) }
         if let output { try? FileManager.default.createDirectory(at: output, withIntermediateDirectories: true) }
         let originalTheme = Palette.workbenchTheme, originalLight = Palette.isLight, originalOpacity = Palette.glassOpacity
@@ -222,6 +227,56 @@ private struct ModalLifecycleEditor:View {
         count += vault.count; failures += vault.failures
         print("Background appearance checks: \(count) checks, \(failures) failures")
         return failures
+    }
+
+    private static func checkThemeRoles(_ check: (Bool, String) -> Void) {
+        let cases: [(LauncherAppearance, Bool, Int, Int)] = [
+            (.light, true, 0x12627B, 0xB88342), (.mistJade, true, 0x386451, 0x84936A),
+            (.peachDune, true, 0x97533E, 0xB5846D), (.dark, false, 0xF0C580, 0xAE8255),
+            (.indigoTide, false, 0xA6C8EF, 0x7588B8), (.amethystNight, false, 0xD8B5EA, 0x9477AB),
+            (.system, true, 0x12627B, 0xB88342), (.system, false, 0xF0C580, 0xAE8255)
+        ]
+        func rgb(_ color: Color) -> Int {
+            guard let srgb = NSColor(color).usingColorSpace(.sRGB) else { return -1 }
+            let channels = [srgb.redComponent, srgb.greenComponent, srgb.blueComponent]
+            return channels.reduce(0) { ($0 << 8) | Int(($1 * 255).rounded()) }
+        }
+        func luminance(_ color: Color) -> Double {
+            let value = rgb(color)
+            return zip([16, 8, 0], [0.2126, 0.7152, 0.0722]).reduce(0) { sum, component in
+                let channel = Double((value >> component.0) & 255) / 255
+                let linear = channel <= 0.04045 ? channel / 12.92 : pow((channel + 0.055) / 1.055, 2.4)
+                return sum + linear * component.1
+            }
+        }
+        let original = (Palette.artworkAppearance, Palette.isLight)
+        defer { (Palette.artworkAppearance, Palette.isLight) = original }
+        for (appearance, light, accent, companion) in cases {
+            var environment = EnvironmentValues()
+            environment.workbenchAppearance = appearance
+            environment.colorScheme = light ? .light : .dark
+            Palette.artworkAppearance = appearance
+            Palette.isLight = light
+            let palette = environment.workbenchPalette
+            let resolved: LauncherAppearance = appearance == .system ? (light ? .light : .dark) : appearance
+            let name = appearance.title + (light ? " (light)" : " (dark)")
+            check(palette.appearance == resolved && palette.light == light, name + " resolves the selected artwork and appearance")
+            check(rgb(palette.download) == accent && rgb(palette.upload) == companion, name + " uses the approved transfer colors")
+            check(rgb(palette.primary) == accent && rgb(palette.calendarSelection) == accent, name + " uses the primary for controls and selection")
+            check(rgb(Color(nsColor: Palette.accent)) == accent && rgb(palette.miniColors(for: appearance).accent) == accent,
+                  name + " shares the selection color across AppKit, SwiftUI and Mini")
+            let levels = (0...4).map { palette.activityFill(level: $0) }
+            let brightness = levels.map(luminance)
+            check(zip(brightness, brightness.dropFirst()).allSatisfy { light ? $0.0 > $0.1 : $0.0 < $0.1 }
+                  && rgb(levels[4]) == accent, name + " renders five ordered activity levels")
+            check((0...4).allSatisfy { level in
+                let fill = brightness[level], text = luminance(palette.activityText(level: level))
+                return (max(fill, text) + 0.05) / (min(fill, text) + 0.05) >= 4.5
+            }, name + " keeps each activity level label at 4.5:1 contrast")
+            let health = ThemePalette(light: light)
+            check(palette.success == health.success && palette.warning == health.warning && palette.critical == health.critical,
+                  name + " keeps health and alert color roles independent")
+        }
     }
 
     private static func checkVaultUnlockAppearance(output: URL?) async -> (count: Int, failures: Int) {

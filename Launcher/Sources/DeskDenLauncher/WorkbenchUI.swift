@@ -67,6 +67,7 @@ struct WBSelect<Value: Hashable>: NSViewRepresentable {
     let options: [(value: Value, title: String)]
     @Environment(\.isEnabled) private var enabled
     @Environment(\.workbenchTheme) private var theme
+    @Environment(\.workbenchAppearance) private var artwork
     @Environment(\.workbenchOpacity) private var opacity
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.workbenchControlBorders) private var showsBorder
@@ -114,6 +115,7 @@ struct WBSelect<Value: Hashable>: NSViewRepresentable {
         button.workbenchTheme = theme
         button.interfaceOpacity = opacity
         button.interfaceLight = colorScheme == .light
+        button.artwork = artwork
         button.showsBorder = showsBorder
         button.reduceMotion = reduceMotion
         button.setAccessibilityLabel(title)
@@ -166,6 +168,9 @@ class WBPopUpButton: ClickablePopUpButton {
     var workbenchTheme: LauncherTheme = .arWorld
     var interfaceOpacity: Double = 0.70
     var interfaceLight = false
+    var artwork: LauncherAppearance = .system {
+        didSet { choicePanel?.refreshPalette() }
+    }
     var showsBorder = true
     var reduceMotion = false
     private var hovering = false
@@ -216,7 +221,7 @@ class WBPopUpButton: ClickablePopUpButton {
     override func draw(_ dirtyRect: NSRect) {
         let rect = bounds.insetBy(dx: 0.5, dy: 0.5)
         let path = NSBezierPath(roundedRect: rect, xRadius: 8, yRadius: 8)
-        let palette = ThemePalette(theme: workbenchTheme, opacity: interfaceOpacity, light: interfaceLight)
+        let palette = ThemePalette(theme: workbenchTheme, opacity: interfaceOpacity, light: interfaceLight, appearance: artwork)
         NSColor(palette.control).setFill(); path.fill()
         if feedbackOpacity > 0 { palette.nsAccent.withAlphaComponent(feedbackOpacity).setFill(); path.fill() }
         if showsBorder {
@@ -902,12 +907,12 @@ struct ClickablePlainButtonStyle: ButtonStyle {
 
 /// Shared arrowless floating surface for selections, actions and small editors.
 @MainActor enum WBPopupSurface {
-    static func view(size: CGSize, theme: LauncherTheme, opacity: Double, light: Bool) -> NSView {
+    static func view(size: CGSize, theme: LauncherTheme, opacity: Double, light: Bool, artwork: LauncherAppearance = .system) -> NSView {
         let surface = NSView(frame: NSRect(origin: .zero, size: size))
         surface.wantsLayer = true
         surface.layer?.cornerRadius = 10; surface.layer?.masksToBounds = true
         let material = NSHostingView(rootView: WorkbenchMaterialSurface(kind: .panel, radius: 10, behindWindow: true)
-            .workbenchThemeEnvironment(theme: theme, opacity: opacity, appearance: light ? .light : .dark))
+            .workbenchThemeEnvironment(theme: theme, opacity: opacity, appearance: artwork == .system ? (light ? .light : .dark) : artwork))
         material.frame = surface.bounds; material.autoresizingMask = [.width, .height]
         surface.addSubview(material)
         return surface
@@ -925,6 +930,7 @@ struct ClickablePlainButtonStyle: ButtonStyle {
     private let trailing: Bool
     private let host: NSHostingView<AnyView>
     private var theme: LauncherTheme
+    private var artwork: LauncherAppearance
     private var opacity: Double
     private var light: Bool
     private var outsideMonitor: Any?
@@ -933,8 +939,8 @@ struct ClickablePlainButtonStyle: ButtonStyle {
     private var returningToAnchor = false
     var onDismiss: () -> Void = {}
 
-    init(anchor: NSView, content: AnyView, width: CGFloat, theme: LauncherTheme, opacity: Double, light: Bool, trailing: Bool = false) {
-        self.anchor = anchor; self.trailing = trailing
+    init(anchor: NSView, content: AnyView, width: CGFloat, theme: LauncherTheme, opacity: Double, light: Bool, artwork: LauncherAppearance = .system, trailing: Bool = false) {
+        self.anchor = anchor; self.trailing = trailing; self.artwork = artwork
         self.theme = theme; self.opacity = opacity; self.light = light
         host = NSHostingView(rootView: content)
         let size = CGSize(width: width, height: max(28, host.fittingSize.height))
@@ -942,18 +948,19 @@ struct ClickablePlainButtonStyle: ButtonStyle {
         isReleasedWhenClosed = false; isOpaque = false; backgroundColor = .clear; hasShadow = true
         appearance = NSAppearance(named: light ? .aqua : .darkAqua)
         level = .popUpMenu; animationBehavior = .none; hidesOnDeactivate = true
-        let surface = WBPopupSurface.view(size: size, theme: theme, opacity: opacity, light: light)
+        let surface = WBPopupSurface.view(size: size, theme: theme, opacity: opacity, light: light, artwork: artwork)
         host.frame = surface.bounds; host.autoresizingMask = [.width, .height]
         surface.addSubview(host); contentView = surface
     }
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
-    func update(_ content: AnyView, theme: LauncherTheme, opacity: Double, light: Bool) {
+    func update(_ content: AnyView, theme: LauncherTheme, opacity: Double, light: Bool, artwork: LauncherAppearance = .system) {
         host.rootView = content
-        if self.theme != theme || self.opacity != opacity || self.light != light {
+        if self.theme != theme || self.opacity != opacity || self.light != light || self.artwork != artwork {
+            self.artwork = artwork
             self.theme = theme; self.opacity = opacity; self.light = light
             appearance = NSAppearance(named: light ? .aqua : .darkAqua)
-            let surface = WBPopupSurface.view(size: frame.size, theme: theme, opacity: opacity, light: light)
+            let surface = WBPopupSurface.view(size: frame.size, theme: theme, opacity: opacity, light: light, artwork: artwork)
             host.removeFromSuperview(); host.frame = surface.bounds; surface.addSubview(host); contentView = surface
         }
     }
@@ -1006,6 +1013,7 @@ private struct WBPopoverAnchor<Content: View>: NSViewRepresentable {
     @Binding var isPresented: Bool
     let width: CGFloat, trailing: Bool, content: Content
     @Environment(\.workbenchTheme) private var theme
+    @Environment(\.workbenchAppearance) private var artwork
     @Environment(\.workbenchOpacity) private var opacity
     @Environment(\.colorScheme) private var scheme
     func makeCoordinator() -> Coordinator { Coordinator() }
@@ -1017,7 +1025,7 @@ private struct WBPopoverAnchor<Content: View>: NSViewRepresentable {
         // invalidate this representable even when the rest of the page is idle.
         let presented = isPresented
         let body = AnyView(content.frame(width: width).fixedSize(horizontal: false, vertical: true)
-            .workbenchThemeEnvironment(theme: theme, opacity: opacity, appearance: scheme == .light ? .light : .dark))
+            .workbenchThemeEnvironment(theme: theme, opacity: opacity, appearance: artwork == .system ? (scheme == .light ? .light : .dark) : artwork))
         // Presentation changes are deferred outside SwiftUI's update transaction.
         coordinator.generation += 1
         let generation = coordinator.generation
@@ -1025,8 +1033,8 @@ private struct WBPopoverAnchor<Content: View>: NSViewRepresentable {
             guard let view, let coordinator, coordinator.generation == generation else { return }
             if !presented { coordinator.popup?.dismiss(); coordinator.popup = nil; return }
             guard view.window != nil else { return }
-            if let popup = coordinator.popup { popup.update(body, theme: theme, opacity: opacity, light: scheme == .light); return }
-            let popup = WBContentPopup(anchor: view, content: body, width: width, theme: theme, opacity: opacity, light: scheme == .light, trailing: trailing)
+            if let popup = coordinator.popup { popup.update(body, theme: theme, opacity: opacity, light: scheme == .light, artwork: artwork); return }
+            let popup = WBContentPopup(anchor: view, content: body, width: width, theme: theme, opacity: opacity, light: scheme == .light, artwork: artwork, trailing: trailing)
             coordinator.popup = popup
             popup.onDismiss = { [weak coordinator] in
                 coordinator?.popup = nil
@@ -1055,7 +1063,7 @@ private final class WBPopoverAnchorView: NSView {
 @MainActor final class WBChoicePopup: NSPanel {
     private weak var anchor: WBPopUpButton?
     private let items: [NSMenuItem]
-    private let palette: ThemePalette
+    private var palette: ThemePalette
     private let scroller = NSScrollView()
     private let list = WBChoiceDocument()
     private var rows: [WBChoiceRow] = []
@@ -1069,7 +1077,7 @@ private final class WBPopoverAnchorView: NSView {
     init(anchor: WBPopUpButton) {
         self.anchor = anchor; items = anchor.itemArray
         current = max(0, anchor.indexOfSelectedItem)
-        palette = ThemePalette(theme: anchor.workbenchTheme, opacity: anchor.interfaceOpacity, light: anchor.interfaceLight)
+        palette = ThemePalette(theme: anchor.workbenchTheme, opacity: anchor.interfaceOpacity, light: anchor.interfaceLight, appearance: anchor.artwork)
         let width = min(440, max(anchor.bounds.width, (items.map { ($0.title as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 12)]).width }.max() ?? 100) + 48))
         let height = min(288, CGFloat(items.count) * 28 + 8)
         super.init(contentRect: NSRect(x: 0, y: 0, width: width, height: height), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
@@ -1077,7 +1085,7 @@ private final class WBPopoverAnchorView: NSView {
         appearance = NSAppearance(named: anchor.interfaceLight ? .aqua : .darkAqua)
         level = .popUpMenu; animationBehavior = .none; hidesOnDeactivate = true
         let surface = WBPopupSurface.view(size: CGSize(width: width, height: height), theme: anchor.workbenchTheme,
-            opacity: anchor.interfaceOpacity, light: anchor.interfaceLight)
+            opacity: anchor.interfaceOpacity, light: anchor.interfaceLight, artwork: anchor.artwork)
         scroller.frame = surface.bounds.insetBy(dx: 4, dy: 4)
         scroller.hasVerticalScroller = true; scroller.scrollerStyle = .overlay; scroller.autohidesScrollers = true
         scroller.drawsBackground = false; scroller.borderType = .noBorder
@@ -1093,6 +1101,19 @@ private final class WBPopoverAnchorView: NSView {
         }
         scroller.documentView = list; surface.addSubview(scroller); contentView = surface
         setAccessibilityLabel(anchor.accessibilityLabel() ?? "选择选项")
+    }
+    func refreshPalette() {
+        guard let anchor else { return }
+        let next = ThemePalette(theme: anchor.workbenchTheme, opacity: anchor.interfaceOpacity, light: anchor.interfaceLight, appearance: anchor.artwork)
+        guard next.appearance != palette.appearance else { return }
+        palette = next
+        appearance = NSAppearance(named: next.light ? .aqua : .darkAqua)
+        let surface = WBPopupSurface.view(size: frame.size, theme: next.theme, opacity: next.opacity, light: next.light, artwork: next.appearance)
+        scroller.removeFromSuperview()
+        surface.addSubview(scroller)
+        contentView = surface
+        scroller.scrollerKnobStyle = next.light ? .dark : .light
+        for row in rows { row.palette = next; row.needsDisplay = true }
     }
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
@@ -1174,7 +1195,7 @@ private final class WBPopoverAnchorView: NSView {
     override var isFlipped: Bool { true }
 }
 @MainActor private final class WBChoiceRow: ClickableButton {
-    let palette: ThemePalette
+    var palette: ThemePalette
     let chosen: Bool
     var active = false { didSet { needsDisplay = true } }
     var commit: () -> Void = {}

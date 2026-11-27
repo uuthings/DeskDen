@@ -262,6 +262,7 @@ private actor AIUsageReader {
     }
     private func scan(_ config: AIUsageSourceConfiguration, now: Date, includeSessionFiles: Bool) -> AIUsageScanResult {
         var result = AIUsageScanResult(provider: config.provider)
+        guard !Task.isCancelled else { return result }
         // Manual/single-import records are explicitly saved data, independent of
         // permission to inspect any automatic session directory or quota file.
         guard config.enabled else {
@@ -314,6 +315,7 @@ private actor AIUsageReader {
             }
             result.skippedFiles += max(0, candidates.count - 400)
         }
+        guard !Task.isCancelled else { return result }
         if includeSessionFiles, isDirectory.boolValue, !fm.isReadableFile(atPath: root.path) { result.error = "无法读取会话目录，请检查文件访问权限。" }
         if let path = config.quotaPath {
             do {
@@ -440,6 +442,7 @@ final class AIUsageModel: ObservableObject {
     private var claudeSubscriptionReading: ClaudeSubscriptionReading?
     private var lastClaudeSubscriptionSnapshot: AIQuotaSnapshot?
     private var connectingSubscriptions = Set<AIProvider>()
+    private var subscriptionEpochs: [AIProvider: UUID] = [:]
     private var subscriptionFollowups: [AIProvider: Task<Void, Never>] = [:]
     private let tokenStore: AITokenLedgerStore
     private let alertStore: AIQuotaAlertStore
@@ -457,6 +460,7 @@ final class AIUsageModel: ObservableObject {
     private var pendingConnection: AIUsageSourceConfiguration?
     private var connectionReturnDialog: AIUsageDialog?
     private var connectionGeneration = UUID()
+    private var connectionPreviewTask: Task<Void, Never>?
     private let reader = AIUsageReader()
     private var refreshTask: Task<Void, Never>?
     private var timer: Timer?
@@ -532,10 +536,11 @@ final class AIUsageModel: ObservableObject {
         if !storageReadErrors.isEmpty { errorMessage = "AI 本机文件读取失败，原文件已保留并暂停对应写入。请在 AI 用量的数据源中查看恢复说明。" }
         // Before the first scan an off source already states why it has no
         // reading; only an enabled source is "reading" (现行规范 9.3, U2).
+        let retainedQuota = quotaHistory
         providerSummaries = AIProvider.allCases.map { provider in
             configuration(for: provider).enabled
                 ? .init(provider: provider, state: .unavailable, snapshot: nil, detail: Self.readingDetail)
-                : .init(provider: provider, state: .disconnected, snapshot: nil, detail: "自动读取已关闭；历史读数仍保留，可单独手动记录或导入额度。")
+                : .init(provider: provider, state: .disconnected, snapshot: retainedQuota.filter { $0.provider == provider }.max { $0.observedAt < $1.observedAt }, detail: "自动读取已关闭，保留最后有效读数。")
         }
         if startServices {
             refresh()
@@ -575,7 +580,8 @@ final class AIUsageModel: ObservableObject {
                         return .init(provider: config.provider, state: manual.isStale(at: now) ? .stale : .ready, snapshot: manual,
                                      detail: "自动读取已关闭；仅展示\(manual.source.title)，不会自动更新。超过 15 分钟或窗口重置后标记过期，历史记录仍保留。")
                     }
-                    return .init(provider: config.provider, state: .disconnected, snapshot: nil, detail: "自动读取已关闭；历史读数仍保留，可单独手动记录或导入额度。")
+                    let retained = self.quotaHistory.filter { $0.provider == config.provider }.max { $0.observedAt < $1.observedAt }
+                    return .init(provider: config.provider, state: .disconnected, snapshot: retained, detail: "自动读取已关闭，保留最后有效读数。")
                 }
                 let latest = result.snapshots.max { $0.observedAt < $1.observedAt }
                     ?? self.quotaHistory.filter { $0.provider == config.provider }.max { $0.observedAt < $1.observedAt }
@@ -604,6 +610,7 @@ final class AIUsageModel: ObservableObject {
     }
     func prepareForQuit() async throws {
         preparingForQuit = true
+        connectionPreviewTask?.cancel()
         cancelClaudeSubscriptionRefresh()
         subscriptionFollowups.values.forEach { $0.cancel() }; subscriptionFollowups.removeAll()
         refreshTask?.cancel()
@@ -776,6 +783,8 @@ final class AIUsageModel: ObservableObject {
     @discardableResult func setEnabled(_ enabled: Bool, provider: AIProvider) -> Bool {
         guard mutate(provider, update: { $0.enabled = enabled }) else { return false }
         if !enabled {
+            subscriptionEpochs[provider] = UUID()
+            if pendingConnection?.provider == provider && connectionPreview?.singleImport != true { cancelConnection() }
             subscriptionFollowups.removeValue(forKey: provider)?.cancel(); subscriptionConnectionResults.removeValue(forKey: provider)
             if provider == .claude { cancelClaudeSubscriptionRefresh(); claudeSubscriptionReading = nil; claudeLoginRemedy = nil }
         }
@@ -784,6 +793,7 @@ final class AIUsageModel: ObservableObject {
     /// Accepts the directory already chosen in a system open panel. No second
     /// connection-preview confirmation is needed before the explicit connect.
     @discardableResult func useLocalSubscriptionDirectory(_ url: URL, provider: AIProvider) -> Bool {
+        guard canReadSource(provider) else { return false }
         var isDirectory: ObjCBool = false
         guard url.isFileURL, FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory), isDirectory.boolValue,
               FileManager.default.isReadableFile(atPath: url.path) else {
@@ -794,7 +804,16 @@ final class AIUsageModel: ObservableObject {
     }
     /// Queries the official Claude subscription independently of conversation logs.
     /// Only a fresh automatic quota may return ready; login is a separate action.
+    private func canReadSource(_ provider: AIProvider) -> Bool {
+        guard configuration(for: provider).enabled else {
+            errorMessage = "请先启用该来源，再读取或验证连接。"
+            return false
+        }
+        return true
+    }
     func connectLocalSubscription(provider: AIProvider) async -> AISubscriptionConnectionResult {
+        guard canReadSource(provider) else { return .failed(message: errorMessage ?? "来源已停用。") }
+        let epoch = subscriptionEpochs[provider]
         if provider == .claude { return await connectClaude(.check) }
         guard connectingSubscriptions.insert(provider).inserted else {
             return .waiting(message: "正在检查本机来源，请稍候。")
@@ -825,23 +844,22 @@ final class AIUsageModel: ObservableObject {
         }
         subscriptionConnectionResults[provider] = waitingForSubscription(provider)
         let deadline = Date().addingTimeInterval(subscriptionConnectionWait)
-        var lastClaudeQuotaStamp = quotaFileStamp(.claude)
         var nextCodexInspection = Date().addingTimeInterval(1)
         repeat {
+            guard subscriptionEpochs[provider] == epoch else { return .failed(message: "来源连接已取消。") }
             let checkedCurrentSource = !isRefreshing && (lastRefreshed ?? .distantPast) >= connectionStartedAt
             if checkedCurrentSource, let ready = freshSubscriptionResult(provider) { return finish(ready) }
             if checkedCurrentSource, let summary = providerSummaries.first(where: { $0.provider == provider }), summary.state == .error {
                 return finish(.failed(message: summary.detail))
             }
             if Date() >= deadline || Task.isCancelled || preparingForQuit { break }
-            if !isRefreshing {
-                if provider == .claude {
-                    let stamp = quotaFileStamp(provider)
-                    if stamp != lastClaudeQuotaStamp { lastClaudeQuotaStamp = stamp; refresh() }
-                } else if Date() >= nextCodexInspection { nextCodexInspection = Date().addingTimeInterval(1); refresh() }
+            if !isRefreshing && Date() >= nextCodexInspection {
+                nextCodexInspection = Date().addingTimeInterval(1)
+                refresh()
             }
             do { try await Task.sleep(for: .milliseconds(100)) } catch { break }
         } while true
+        guard !Task.isCancelled, !preparingForQuit, subscriptionEpochs[provider] == epoch else { return .failed(message: "来源连接已取消。") }
         if !isRefreshing, (lastRefreshed ?? .distantPast) >= connectionStartedAt, let ready = freshSubscriptionResult(provider) { return finish(ready) }
         let result = finish(waitingForSubscription(provider))
         followSubscriptionReading(provider)
@@ -849,6 +867,7 @@ final class AIUsageModel: ObservableObject {
     }
     /// Login actions run only from an explicit click; `check` is the ordinary connection.
     func connectClaude(_ action: ClaudeConnectionAction) async -> AISubscriptionConnectionResult {
+        guard canReadSource(.claude) else { return .failed(message: errorMessage ?? "来源已停用。") }
         guard !preparingForQuit, connectingSubscriptions.insert(.claude).inserted else {
             return .waiting(message: "正在检查 Claude 会员额度，请稍候。")
         }
@@ -904,6 +923,7 @@ final class AIUsageModel: ObservableObject {
                     self.claudeSubscriptionTask = nil; self.isRefreshingClaudeSubscription = false
                 }
             }
+            guard !Task.isCancelled, self?.claudeSubscriptionGeneration == request else { return }
             let reading: ClaudeSubscriptionReading
             switch action {
             case nil: reading = await service.fetch()
@@ -912,10 +932,11 @@ final class AIUsageModel: ObservableObject {
             case .signInSeparately: reading = await service.loginSeparately()
             case .useLocalLogin: reading = await service.useLocalLogin()
             }
+            guard !Task.isCancelled, self?.claudeSubscriptionGeneration == request else { return }
             let separate = await service.usesSeparateLogin()
             guard let self, !Task.isCancelled, !self.preparingForQuit, self.claudeSubscriptionGeneration == request else { return }
             self.claudeUsesSeparateLogin = separate
-            await self.acceptClaudeSubscriptionReading(reading)
+            await self.acceptClaudeSubscriptionReading(reading, request: request)
         }
         claudeSubscriptionTask = task
         return task
@@ -925,7 +946,7 @@ final class AIUsageModel: ObservableObject {
         claudeSubscriptionTask?.cancel(); claudeSubscriptionTask = nil
         isRefreshingClaudeSubscription = false
     }
-    private func acceptClaudeSubscriptionReading(_ reading: ClaudeSubscriptionReading) async {
+    private func acceptClaudeSubscriptionReading(_ reading: ClaudeSubscriptionReading, request: UUID) async {
         var accepted = reading
         if case .ready(let snapshot) = reading {
             do {
@@ -933,6 +954,7 @@ final class AIUsageModel: ObservableObject {
                 try snapshot.validate()
                 if let historyStore {
                     let update = await historyStore.update(records: [], snapshots: [snapshot], now: Date())
+                    guard !Task.isCancelled, self.claudeSubscriptionGeneration == request, configuration(for: .claude).enabled else { return }
                     // A session scan may finish while the query is awaiting persistence.
                     // Merge observations instead of replacing a newer in-memory history.
                     func identity(_ value: AIQuotaSnapshot) -> String {
@@ -1021,40 +1043,34 @@ final class AIUsageModel: ObservableObject {
         guard followsSubscriptionConnections, !preparingForQuit else { return }
         subscriptionFollowups[provider]?.cancel()
         subscriptionFollowups[provider] = Task { [weak self] in
-            var lastStamp = self?.quotaFileStamp(provider)
             for attempt in 0..<120 {
                 do { try await Task.sleep(for: .seconds(1)) } catch { return }
                 guard let model = self, model.configuration(for: provider).enabled, !model.preparingForQuit else { return }
                 if model.freshSubscriptionResult(provider) != nil { return }
-                if provider == .claude {
-                    let stamp = model.quotaFileStamp(provider)
-                    if stamp != lastStamp { lastStamp = stamp; model.refresh() }
-                } else if attempt % 5 == 0 { model.refresh() }
+                if attempt % 5 == 0 { model.refresh() }
             }
         }
     }
-    private func quotaFileStamp(_ provider: AIProvider) -> String? {
-        guard let path = configuration(for: provider).quotaPath,
-              let info = try? URL(fileURLWithPath: path).resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey]),
-              let modified = info.contentModificationDate else { return nil }
-        return "\(modified.timeIntervalSince1970):\(info.fileSize ?? 0)"
-    }
     func chooseSessionsDirectory(for provider: AIProvider) {
+        guard canReadSource(provider) else { return }
         let panel = NSOpenPanel(); panel.title = "选择 \(provider.title) 会话目录"; panel.message = "仅读取 JSONL 中的用量元数据，不保存对话正文。"; panel.canChooseFiles = false; panel.canChooseDirectories = true; panel.canCreateDirectories = false
         panel.directoryURL = URL(fileURLWithPath: configuration(for: provider).sessionsPath)
         guard panel.runModal() == .OK, let url = panel.url else { return }
         reviewSessionsDirectory(at: url, for: provider)
     }
     func reviewSessionsDirectory(at url: URL, for provider: AIProvider) {
-        var candidate = configuration(for: provider); candidate.sessionsPath = url.path; candidate.enabled = true
+        guard canReadSource(provider) else { return }
+        var candidate = configuration(for: provider); candidate.sessionsPath = url.path
         stageConnection(candidate, quotaFile: false, path: url.path)
     }
     func chooseQuotaFile(for provider: AIProvider) {
+        guard canReadSource(provider) else { return }
         let panel = NSOpenPanel(); panel.title = "连接 \(provider.title) 额度快照"; panel.allowedContentTypes = [.json]; panel.canChooseDirectories = false
         guard panel.runModal() == .OK, let url = panel.url else { return }
         reviewQuotaFile(at: url, for: provider)
     }
     func reviewQuotaFile(at url: URL, for provider: AIProvider) {
+        guard canReadSource(provider) else { return }
         do {
             try AIUsageReader.validateQuotaFile(url)
             var candidate = configuration(for: provider); candidate.quotaPath = url.path; candidate.enabled = true; candidate.manualSnapshot = nil; candidate.manualNote = nil
@@ -1066,13 +1082,15 @@ final class AIUsageModel: ObservableObject {
         connectionReturnDialog = dialog == .claudeConnect ? .claudeConnect : nil
         pendingConnection = candidate; connectionPreview = nil; connectionPreviewLoading = true; errorMessage = nil
         let generation = UUID(); connectionGeneration = generation; dialog = .connectionPreview
-        Task { [weak self] in
+        connectionPreviewTask?.cancel()
+        connectionPreviewTask = Task { [weak self] in
             // A pending, unconfirmed source has its own short-lived cache.
             let reader = AIUsageReader()
             var previewCandidate = candidate; previewCandidate.manualSnapshot = nil
             if !quotaFile { previewCandidate.quotaPath = nil }
             let result = await reader.scan([previewCandidate], now: Date(), includeSessionFiles: !quotaFile).first
-            guard let self, self.connectionGeneration == generation else { return }
+            guard let self, !Task.isCancelled, self.connectionGeneration == generation else { return }
+            self.connectionPreviewTask = nil
             let snapshot = result?.snapshots.max { $0.observedAt < $1.observedAt }
             let windows = [snapshot?.shortWindow, snapshot?.weeklyWindow].compactMap { $0 }
             self.connectionPreview = .init(provider: candidate.provider, path: path, quotaFile: quotaFile, files: result?.fileCount ?? 0, records: result?.records.count ?? 0, windows: windows,
@@ -1083,6 +1101,7 @@ final class AIUsageModel: ObservableObject {
     @discardableResult func confirmConnection() -> Bool {
         guard connectionPreview?.canConnect == true, let candidate = pendingConnection else { return false }
         let singleImport = connectionPreview?.singleImport == true
+        guard singleImport || canReadSource(candidate.provider) else { return false }
         guard mutate(candidate.provider, update: {
             if singleImport { $0.manualSnapshot = candidate.manualSnapshot; $0.manualNote = candidate.manualNote }
             else { $0 = candidate }
@@ -1092,6 +1111,7 @@ final class AIUsageModel: ObservableObject {
         return true
     }
     func cancelConnection() {
+        connectionPreviewTask?.cancel(); connectionPreviewTask = nil
         connectionGeneration = UUID(); pendingConnection = nil; connectionPreview = nil; connectionPreviewLoading = false
         dialog = connectionReturnDialog; connectionReturnDialog = nil; errorMessage = nil
     }
@@ -1109,6 +1129,7 @@ final class AIUsageModel: ObservableObject {
             let snapshot = try AIQuotaImport.decode(Data(contentsOf: url))
             var candidate = configuration(for: snapshot.provider)
             candidate.manualSnapshot = snapshot; candidate.manualNote = nil
+            connectionPreviewTask?.cancel(); connectionPreviewTask = nil
             connectionReturnDialog = dialog == .claudeConnect ? .claudeConnect : nil
             pendingConnection = candidate; connectionGeneration = UUID(); connectionPreviewLoading = false
             connectionPreview = .init(provider: snapshot.provider, path: url.path, quotaFile: true,
@@ -1150,6 +1171,7 @@ final class AIUsageModel: ObservableObject {
     }
     /// Called only by an explicit user action. Existing status-line commands are preserved.
     @discardableResult func enableClaudeQuotaSync() -> Bool {
+        guard canReadSource(.claude) else { return false }
         errorMessage = nil; claudeQuotaSyncMessage = nil
         guard storageReadErrors["sources.json"] == nil, let executable = statusLineExecutableURL else {
             errorMessage = storageReadErrors["sources.json"] ?? "无法找到 DeskDen 程序，请将 DeskDen 放入应用程序后再试。"
@@ -1204,7 +1226,7 @@ final class AIUsageModel: ObservableObject {
         do {
             try Data(script.utf8).write(to: url, options: .atomic)
             try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: url.path)
-            mutate(.claude) { $0.quotaPath = destination; $0.enabled = true }
+            mutate(.claude) { $0.quotaPath = destination }
         } catch { errorMessage = "适配器保存失败，请选择可写入的位置。" }
     }
     @discardableResult private func mutate(_ provider: AIProvider, update: (inout AIUsageSourceConfiguration) -> Void) -> Bool {

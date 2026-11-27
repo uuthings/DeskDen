@@ -439,7 +439,7 @@ private extension CGRect { var center: CGPoint { CGPoint(x:midX,y:midY) } }
 
 /// Exercise the workbench's actual network page with a disposable ledger.
 @MainActor enum NetworkRecordsPageChecks {
-    static func run() async -> (count: Int, failures: Int) {
+    static func run(offscreen: Bool = false) async -> (count: Int, failures: Int) {
         #if DEBUG
         var count = 0, failures = 0
         func check(_ value: Bool, _ message: String) {
@@ -471,7 +471,7 @@ private extension CGRect { var center: CGPoint { CGPoint(x:midX,y:midY) } }
         window.contentView = host; window.isReleasedWhenClosed = false; window.center()
         defer {
             window.orderOut(nil); window.close(); device.stop()
-            if let keyBefore, keyBefore.isVisible { keyBefore.makeKey() }
+            if !offscreen, let keyBefore, keyBefore.isVisible { keyBefore.makeKey() }
             try? FileManager.default.removeItem(at: directory)
         }
         func press(_ id: String) -> Bool {
@@ -487,7 +487,12 @@ private extension CGRect { var center: CGPoint { CGPoint(x:midX,y:midY) } }
         func has(_ id: String) -> Bool { CachedDialogCheckAccessibility.element(prefix: id, in: host) != nil }
         func text(_ id: String) -> String { CachedDialogCheckAccessibility.text(prefix: id, in: host) }
         let action = "fc.action.network.records", back = "fc.network.history.back"
-        let ready = await NativeUIFixtureWindow.prepare(window: window) { has(action) }
+        let ready: Bool
+        if offscreen {
+            host.frame = CGRect(origin:.zero,size:sizes[0])
+            host.layoutSubtreeIfNeeded(); host.displayIfNeeded()
+            ready = await CachedDialogCheckAccessibility.pump(window) { has(action) }
+        } else { ready = await NativeUIFixtureWindow.prepare(window:window) { has(action) } }
         let opened = ready && press(action)
         let mounted = await CachedDialogCheckAccessibility.pump(window) { has(back) && has(rowID(latest)) }
         check(opened && mounted && !modals.isPresented && text(rowID(latest)).contains(DeviceTrafficDisplay.adaptive(1_234_000)),
@@ -506,20 +511,50 @@ private extension CGRect { var center: CGPoint { CGPoint(x:midX,y:midY) } }
         let updated = DeviceTrafficDisplay.adaptive(6_234_000)
         let refreshed = await CachedDialogCheckAccessibility.pump(window) { text(rowID(latest)).contains(updated) }
         check(refreshed && !modals.isPresented, "a ledger publication updates the existing daily row without reopening traffic history")
-        for tab in [1, 2, 0] {
-            let id = "fc.network.history.tab.\(tab)"
-            let clicked = press(id)
-            let selected = await CachedDialogCheckAccessibility.pump(window) {
-                let rollupID = "network-records-received-" + (tab == 1 ? "2026-01" : "2026")
-                let showsRecords = tab == 0 ? has(rowID(latest))
-                    : !has(rowID(latest)) && text(rollupID).contains(DeviceTrafficDisplay.adaptive(7_468_000))
-                return text(id).contains("已选择") && showsRecords
+        func select(_ title: String) -> Bool {
+            var pending: [NSView] = [host]
+            while let view = pending.popLast() {
+                if let picker = view as? WBPopUpButton, let index = picker.itemTitles.firstIndex(of: title) {
+                    picker.selectItem(at:index)
+                    return picker.sendAction(picker.action, to:picker.target)
+                }
+                pending.append(contentsOf:view.subviews)
             }
-            check(clicked && selected, "traffic history selects granularity \(tab) and replaces the corresponding records")
+            return false
         }
+        for (grain,title) in [(NetworkTrafficGrain.month,"逐月汇总"),(.year,"逐年汇总"),(.day,"逐日记录")] {
+            let changed = select(title)
+            let selected = await CachedDialogCheckAccessibility.pump(window) {
+                let rollupID = "network-records-received-" + (grain == .month ? "2026-01":"2026")
+                return device.networkHistoryPage.grain == grain && (grain == .day ? has(rowID(latest))
+                    : !has(rowID(latest)) && text(rollupID).contains(DeviceTrafficDisplay.adaptive(7_468_000)))
+            }
+            check(changed && selected, "traffic history selects " + title + " and displays the measured aggregate")
+        }
+        let cumulative = press("fc.network.history.mode.cumulative")
+        let changedMode = await CachedDialogCheckAccessibility.pump(window) { device.networkHistoryPage.mode == .cumulative && has("fc.network.history.matrix") }
+        check(cumulative && changedMode, "the annual activity grid switches to cumulative retained readings")
+        let weekly = press("fc.network.history.mode.week")
+        var isoCalendar = calendar; isoCalendar.firstWeekday = 2; isoCalendar.minimumDaysInFirstWeek = 4
+        let monday = isoCalendar.dateInterval(of:.weekOfYear,for:latest)!.start
+        let weekID = "fc.network.history.record." + DeviceNetworkLedger.dayKey(monday,calendar:calendar)
+        let weeksDisplayed = await CachedDialogCheckAccessibility.pump(window) { device.networkHistoryPage.grain == .week && has(weekID) }
+        let weekOpened = weeksDisplayed && press(weekID)
+        let daysDisplayed = await CachedDialogCheckAccessibility.pump(window) { device.networkHistoryPage.detail == .week && has(rowID(latest)) }
+        check(weekly && weekOpened && daysDisplayed, "a clipped weekly bucket opens the daily records for that week")
+        let dayOpened = daysDisplayed && press("fc.network.history.record." + DeviceNetworkLedger.dayKey(latest,calendar:calendar))
+        let dayDisplayed = await CachedDialogCheckAccessibility.pump(window) { device.networkHistoryPage.detail == .day }
+        let returnedToWeek = dayDisplayed && press(back)
+        let weekRestored = await CachedDialogCheckAccessibility.pump(window) { device.networkHistoryPage.detail == .week }
+        let returnedToGrid = weekRestored && press(back)
+        let gridRestored = await CachedDialogCheckAccessibility.pump(window) { device.networkHistoryPage.detail == nil && device.networkHistoryPage.mode == .week }
+        check(dayOpened && returnedToWeek && returnedToGrid && gridRestored, "day and week back actions restore the original weekly heatmap")
+        _ = press("fc.network.history.mode.day")
         for size in sizes {
-            for light in [true, false] {
-                host.rootView = DeviceMonitoringFormChecks.networkPage(device, size: size, light: light, modals: modals)
+            let appearances: [LauncherAppearance] = offscreen ? LauncherAppearance.allCases.filter { $0 != .system } : [.light,.dark]
+            for appearance in appearances {
+                let light = appearance.fixedLight ?? false
+                host.rootView = DeviceMonitoringFormChecks.networkPage(device, size: size, light: light, modals: modals, appearance: appearance)
                 window.setContentSize(size)
                 let contained = await CachedDialogCheckAccessibility.pump(window) {
                     guard has(rowID(latest)), let button = CachedDialogCheckAccessibility.element(prefix: back, role: .button, in: host),
@@ -531,7 +566,7 @@ private extension CGRect { var center: CGPoint { CGPoint(x:midX,y:midY) } }
                         return frame.rectValue.width > 0 && bounds.contains(frame.rectValue)
                     }
                 }
-                let name = "network-history-\(Int(size.width))x\(Int(size.height))-\(light ? "light" : "dark")"
+                let name = "network-history-\(Int(size.width))x\(Int(size.height))-\(appearance.rawValue)"
                 check(contained, "\(name) lays out its back button and retained traffic row inside the viewport")
                 if ProcessInfo.processInfo.environment["DESKDEN_HOVER_VISUAL_DIR"] != nil {
                     check(DeviceMonitoringFormChecks.captureNetworkEvidence(host, name: name), "\(name) exports its native page")
@@ -543,13 +578,20 @@ private extension CGRect { var center: CGPoint { CGPoint(x:midX,y:midY) } }
         check(returned && overview && !modals.isPresented, "the traffic history back action restores the network overview")
         let reopened = press(action)
         let backMounted = await CachedDialogCheckAccessibility.pump(window) { has(back) }
-        if reopened, backMounted, let escape = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
-                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
-                characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53) {
-            NSApp.sendEvent(escape)
+        if offscreen {
+            device.navigateBackFromNetworkHistory()
+            let left = await CachedDialogCheckAccessibility.pump(window) { has(action) && !has(back) }
+            check(reopened && backMounted && left && !window.isVisible && !window.isKeyWindow,
+                  "the offscreen route uses the production back handler and never presents a window")
+        } else {
+            if reopened, backMounted, let escape = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
+                    characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53) {
+                NSApp.sendEvent(escape)
+            }
+            let escaped = await CachedDialogCheckAccessibility.pump(window) { has(action) && !has(back) }
+            check(reopened && backMounted && escaped, "Escape returns the focused history page to its network overview")
         }
-        let escaped = await CachedDialogCheckAccessibility.pump(window) { has(action) && !has(back) }
-        check(reopened && backMounted && escaped, "Escape returns the focused history page to its network overview")
         check(!device.isSampling && notifications.requests == 0 && notifications.deliveries == 0,
               "browsing traffic records uses the saved ledger without starting sensors or requesting permission")
         return (count, failures)

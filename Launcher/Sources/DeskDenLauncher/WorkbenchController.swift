@@ -267,7 +267,7 @@ struct WorkbenchAuditEntry:Codable,Identifiable {
         let appearanceName:NSAppearance.Name?=appearance == .system ? nil:(light ? .aqua:.darkAqua)
         if hostWindow?.appearance?.name != appearanceName {hostWindow?.appearance=appearanceName.flatMap(NSAppearance.init(named:))}
         // Card visibility/position changes are applied by applyPreferences().
-        if materialChanged {widgets.apply(preferences.cards,opacity:opacity,light:light,theme:theme)}
+        if materialChanged {widgets.apply(preferences.cards,opacity:opacity,light:light,theme:theme,appearance:appearance)}
     }
     func changeOpacity(_ value:Double) {guard owner?.setGlobalGlassOpacity(value) == true else {message=owner?.lastSaveError;return};syncAppearance()}
     func changeButtonHoverCursor(_ value:ButtonHoverCursor) {
@@ -300,9 +300,9 @@ struct WorkbenchAuditEntry:Codable,Identifiable {
         modals.prune()
         if modals.isPresented {modals.dismissTop();return true}
         if brandMenuPresented {brandMenuPresented=false;return true}
+        if route == .network, device.showingNetworkHistory {device.navigateBackFromNetworkHistory();return true}
         return false
     }
-        if route == .network, device.showingNetworkHistory {device.showingNetworkHistory=false;return true}
     @discardableResult func requestQuit()->Bool {
         guard !quitting else {return true};revealWindow?()
         if let sheet=hostWindow?.attachedSheet {hostWindow?.makeKeyAndOrderFront(nil);sheet.makeKeyAndOrderFront(nil);return false}
@@ -369,7 +369,7 @@ struct WorkbenchAuditEntry:Codable,Identifiable {
     private func applyPreferences() {
         owner?.statusItem?.isVisible=preferences.menuBarVisible
         if startServices {device.start(interval:preferences.sampleInterval)}
-        widgets.apply(preferences.cards,opacity:opacity,light:light,theme:theme);updateSamplingVisibility()
+        widgets.apply(preferences.cards,opacity:opacity,light:light,theme:theme,appearance:appearance);updateSamplingVisibility()
     }
     func setLogin(_ value:Bool) {
         Task {

@@ -264,7 +264,10 @@ struct UsageStatisticsView: View {
             let key = UsagePresentationSourceID.service(source.id)
             return (id: key, name: appearance.appearance(for: key).displayName ?? source.name, category: source.kind == .iproyal ? "static-isp" : "vps-traffic")
         }
-        let balances = api.sources.map { source in (id: UsagePresentationSourceID.api(source.id), name: source.name, category: "api-balance") }
+        let balances = api.sources.map { source in
+            let key = UsagePresentationSourceID.api(source.id)
+            return (id: key, name: appearance.appearance(for: key).displayName ?? source.name, category: "api-balance")
+        }
         return (aiEntries + services + balances).filter { appearance.appearance(for: $0.id).visible }
     }
     private var displayedKeys: [String] { appearance.orderedSourceIDs(entries) }
@@ -291,12 +294,6 @@ struct UsageStatisticsView: View {
                 Button("管理分类") { presentation.categoryEditor = .init(appearance.preferences.categories) }
                     .buttonStyle(WBButtonStyle()).accessibilityIdentifier("fc.usage.categories")
                 Spacer(minLength: 8)
-                // Nothing is written on the wallpaper (现行规范 3.5): the select names its own order.
-                WBSelect("卡片排序", selection: Binding(get: { appearance.preferences.sort }, set: { _ = appearance.setOrdering($0, ascending: appearance.preferences.ascending) }), options: UsageCardSort.allCases.map { ($0, "按" + $0.title) }).frame(width: 126)
-                    .accessibilityIdentifier("fc.usage.sort")
-                Button { _ = appearance.setOrdering(appearance.preferences.sort, ascending: !appearance.preferences.ascending) } label: { Image(systemName: appearance.preferences.ascending ? "arrow.up" : "arrow.down").frame(width: 10) }
-                    .buttonStyle(WBButtonStyle()).accessibilityLabel(appearance.preferences.ascending ? "当前升序，切换降序" : "当前降序，切换升序")
-                    .accessibilityIdentifier("fc.usage.sort-direction")
             }.environment(\.workbenchOnBackdrop, true).padding(.bottom, 14)
             UsageCardGrid {
                 if displayedKeys.isEmpty {
@@ -323,30 +320,24 @@ struct UsageStatisticsView: View {
         if let provider = AIProvider.allCases.first(where: { UsagePresentationSourceID.ai($0) == key }) {
             let display = appearance.appearance(for: key)
             let enabled = ai.configuration(for: provider).enabled
-            let offerEnable = !enabled && summary(provider).snapshot == nil
             Button { presentation.selectedSourceID = nil; presentation.selectedAPIID = nil; ai.show(.provider(provider)) } label: {
-                UsageAIQuotaCard(summary: summary(provider), display: display, appearance: appearance, enabled: enabled, timeZone: context.dateContext.timeZone, categoryTitle: appearance.categoryTitle(for: key, defaultID: "ai-subscription"), reading: ai.isRefreshing, reservesAction: offerEnable)
+                UsageAIQuotaCard(summary: summary(provider), display: display, appearance: appearance, enabled: enabled, timeZone: context.dateContext.timeZone, categoryTitle: appearance.categoryTitle(for: key, defaultID: "ai-subscription"), reading: ai.isRefreshing)
             }.buttonStyle(ClickablePlainButtonStyle()).accessibilityHint("查看" + provider.title + "额度详情").accessibilityIdentifier("fc.ai.provider." + provider.rawValue)
-                // "开启读取" sits right below the card's detail (9.3, U2), laid
-                // over the slot the card reserves because the card is a button.
-                .overlayPreferenceValue(UsageCardActionAnchor.self) { anchor in
-                    GeometryReader { proxy in
-                        if offerEnable, let anchor {
-                            let slot = proxy[anchor]
-                            Button("开启读取") { ai.setEnabled(true, provider: provider) }.buttonStyle(WBButtonStyle(compact: true))
-                                .fixedSize().offset(x: slot.minX, y: slot.minY)
-                                .accessibilityIdentifier("fc.ai.provider.enable." + provider.rawValue)
-                        }
-                    }
-                }
+                .usageCollectionSwitch(key, name: display.displayName ?? provider.title, isOn: Binding(get: { enabled }, set: { _ = ai.setEnabled($0, provider: provider) }))
         } else if let source = model.sources.first(where: { UsagePresentationSourceID.service($0.id) == key }) {
             Button { presentation.selectedAPIID = nil; presentation.selectedSourceID = source.id } label: {
                 ProviderQuotaCard(source: source, state: model.state(for: source.id), refreshing: model.refreshing.contains(source.id), display: appearance.appearance(for: key), appearance: appearance, timeZone: context.dateContext.timeZone, categoryTitle: appearance.categoryTitle(for: key, defaultID: source.kind == .iproyal ? "static-isp" : "vps-traffic"))
             }.buttonStyle(ClickablePlainButtonStyle()).accessibilityHint("查看服务流量详情").accessibilityIdentifier("fc.usage.source." + source.id.uuidString)
+                .usageCollectionSwitch(key, name: appearance.appearance(for: key).displayName ?? source.name,
+                                       isOn: Binding(get: { source.enabled }, set: { _ = model.setEnabled($0, id: source.id) }),
+                                       busy: model.saving.contains(source.id))
         } else if let source = api.sources.first(where: { UsagePresentationSourceID.api($0.id) == key }) {
             Button { presentation.selectedSourceID = nil; presentation.selectedAPIID = source.id } label: {
                 UsageAPIBalanceCard(source: source, state: api.state(for: source.id), refreshing: api.refreshing.contains(source.id), display: appearance.appearance(for: key), appearance: appearance, timeZone: context.dateContext.timeZone, categoryTitle: appearance.categoryTitle(for: key, defaultID: "api-balance"))
             }.buttonStyle(ClickablePlainButtonStyle()).accessibilityHint("查看 API 余额详情").accessibilityIdentifier("fc.usage.api." + source.id.uuidString)
+                .usageCollectionSwitch(key, name: appearance.appearance(for: key).displayName ?? source.name,
+                                       isOn: Binding(get: { source.enabled }, set: { _ = api.setEnabled($0, id: source.id) }),
+                                       busy: api.saving.contains(source.id))
         }
     }
     private func apiValue(_ title: String, value: String, help: String? = nil) -> some View {
@@ -358,7 +349,7 @@ struct UsageStatisticsView: View {
             WBPageHeader(title: source.name, subtitle: "DeepSeek API · 官方余额",
                          back: WBPageBack(title: "用量与额度", identifier: "fc.usage.api.back", escapes: true) { presentation.selectedAPIID = nil }) {
                 HStack(spacing: 8) {
-                    Button("刷新") { Task { await api.refresh(id: source.id) } }.buttonStyle(WBButtonStyle()).disabled(api.refreshing.contains(source.id))
+                    Button("刷新") { Task { await api.refresh(id: source.id) } }.buttonStyle(WBButtonStyle()).disabled(!source.enabled || api.refreshing.contains(source.id))
                     Button("编辑") { presentation.configure(sourceID: UsagePresentationSourceID.api(source.id)) }.buttonStyle(WBButtonStyle())
                         .accessibilityLabel("编辑连接")
                     Button("移除") { presentation.removingAPI = source }.buttonStyle(WBButtonStyle(destructive: true))
@@ -408,7 +399,7 @@ struct UsageStatisticsView: View {
             WBPageHeader(title: display.displayName ?? source.name, subtitle: source.kind.title + " · " + (source.kind == .iproyal ? "订单 " : "实例 ") + source.resourceID,
                          back: WBPageBack(title: "用量与额度", identifier: "fc.usage.detail.back", escapes: true) { presentation.selectedSourceID = nil }) {
                 HStack(spacing: 8) {
-                    Button("刷新") { model.refresh(id: source.id, manual: true) }.buttonStyle(WBButtonStyle()).disabled(model.refreshing.contains(source.id))
+                    Button("刷新") { model.refresh(id: source.id, manual: true) }.buttonStyle(WBButtonStyle()).disabled(!source.enabled || model.refreshing.contains(source.id))
                     Button("编辑") { presentation.edit(source, appearance: display) }.buttonStyle(WBButtonStyle()).accessibilityLabel("编辑来源")
                     Button("移除") { model.errorMessage = nil; presentation.removing = source }.buttonStyle(WBButtonStyle(destructive: true)).accessibilityLabel("移除来源")
                 }
@@ -520,6 +511,9 @@ private struct ProviderUsageEditorView: View {
     @ObservedObject var presentation: ProviderUsagePresentation
     @ObservedObject var appearance: UsagePresentationModel
     @Environment(\.workbenchPalette) private var palette
+    private var paused: Bool {
+        editor.existing && model.sources.first { $0.id == editor.original.id }?.enabled != true
+    }
     var body: some View {
         WorkbenchDialogFrame(title: editor.existing ? "配置用量来源" : "添加用量来源", dismiss: presentation.requestCloseEditor, maximumBodyHeight: 420) {
             VStack(alignment: .leading, spacing: 14) {
@@ -537,7 +531,7 @@ private struct ProviderUsageEditorView: View {
                 if editor.kind == .bandwagon {
                     field("API Key") {
                         SecureField(editor.credentialPlaceholder, text: $editor.secret).textFieldStyle(ProviderUsageFieldStyle())
-                            .accessibilityLabel("API Key").accessibilityIdentifier("fc.usage.editor.api-key")
+                            .disabled(paused && editor.secret.isEmpty).accessibilityLabel("API Key").accessibilityIdentifier("fc.usage.editor.api-key")
                     }
                     bandwagonConnectionHelp
                 } else {
@@ -549,7 +543,11 @@ private struct ProviderUsageEditorView: View {
                     field("最长间隔 · 小时") { TextField("6", text: $editor.maximumHours).textFieldStyle(ProviderUsageFieldStyle()) }
                 }
                 Text("1 GB = 1000 MB。累计流量与时间共同触发；不同来源独立计算。").font(.system(size: 11)).foregroundStyle(palette.muted)
-                Toggle("自动更新此来源", isOn: $editor.enabled).toggleStyle(.switch).controlSize(.mini)
+                if paused {
+                    Text(UsageConnectionManager.pausedMessage).font(.system(size: 11)).foregroundStyle(palette.secondary)
+                } else if !editor.existing {
+                    Toggle("启用此来源", isOn: $editor.enabled).toggleStyle(.switch).controlSize(.mini)
+                }
                 Toggle("在概览中显示", isOn: $editor.cardAppearance.visible).toggleStyle(.switch).controlSize(.mini)
                 if let error = editor.error { Text(error).font(.system(size: 11)).foregroundStyle(palette.warning).accessibilityIdentifier("fc.usage.editor.error") }
                 if let error = appearance.errorMessage { Text(error).font(.system(size: 11)).foregroundStyle(palette.warning) }

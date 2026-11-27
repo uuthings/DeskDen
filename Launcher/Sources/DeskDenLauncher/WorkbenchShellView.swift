@@ -106,7 +106,7 @@ struct WorkbenchRootView: View {
                 .accessibilityIdentifier("workbench-chrome")
         }
         .workbenchThemeEnvironment(theme: model.theme, opacity: model.opacity, backgroundMotion: false, appearance: model.appearance)
-        .tint(ThemePalette(light: model.light).accent).controlSize(.regular)
+        .tint(ThemePalette(light: model.light, appearance: model.appearance).accent).controlSize(.regular)
         .font(.system(size: 12))
         .ignoresSafeArea(.container, edges: .top)
         .onExitCommand { model.cancelPresentedInteraction() }
@@ -116,7 +116,7 @@ struct WorkbenchRootView: View {
 struct WorkbenchSceneView: View {
     @ObservedObject var model: WorkbenchAppModel
     private var home: Bool { model.route == .overview }
-    private var palette: ThemePalette { ThemePalette(light: model.light) }
+    private var palette: ThemePalette { ThemePalette(light: model.light, appearance: model.appearance) }
     private var windowRadius: CGFloat { model.isFullScreen ? 0 : WorkbenchViewport.windowRadius }
     var body: some View {
         GeometryReader { viewport in

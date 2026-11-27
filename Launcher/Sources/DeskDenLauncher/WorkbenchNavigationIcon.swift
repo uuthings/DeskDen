@@ -37,8 +37,8 @@ struct WorkbenchContentIcon: View {
         switch mini {
         case .network: symbol(for: DeviceCardID.network)
         case .thermal: symbol(for: DeviceCardID.thermal)
-        case .disk: symbol(for: DeviceCardID.storage)
-        case .memory: symbol(for: DeviceCardID.memory)
+        case .capacity: symbol(for: DeviceCardID.storage)
+        case .cpu: symbol(for: DeviceCardID.cpu)
         case .traffic: symbol(for: DeviceCardID.traffic)
         case .todo: "calendar"
         default: "server.rack"

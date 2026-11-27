@@ -26,11 +26,14 @@ public actor AIUsageHistoryStore {
     }
     public func update(records: [AITokenRecord], snapshots: [AIQuotaSnapshot], now: Date, sourceCapacityLimited: Bool = false) -> AIUsageHistoryUpdate {
         var tokenError: String?, quotaError: String?
+        func current() -> AIUsageHistoryUpdate {
+            .init(ledger: ledger, quotaHistory: quotaHistory, monthlySummaries: (try? ledger.monthlySummaries(now: now)) ?? [],
+                  tokenError: tokenError, quotaError: quotaError)
+        }
+        guard !Task.isCancelled else { return current() }
+        var nextLedger = ledger
         do {
-            try ledger.ingest(records, at: now, sourceCapacityLimited: sourceCapacityLimited)
-            if canWriteTokens && (ledger.records != savedLedger.records || ledger.archivedMonths != savedLedger.archivedMonths || ledger.capacityLimited != savedLedger.capacityLimited) {
-                try tokens.save(ledger); savedLedger = ledger
-            }
+            try nextLedger.ingest(records, at: now, sourceCapacityLimited: sourceCapacityLimited)
         } catch { tokenError = "Token 历史处理或保存失败，保留可用记录：" + error.localizedDescription }
         func key(_ snapshot: AIQuotaSnapshot) -> String {
             snapshot.id + ":" + [snapshot.shortWindow, snapshot.weeklyWindow].compactMap { $0 }.map {
@@ -39,9 +42,16 @@ public actor AIUsageHistoryStore {
         }
         var unique = Dictionary(quotaHistory.map { (key($0), $0) }, uniquingKeysWith: { _, newest in newest })
         for snapshot in snapshots where snapshot.observedAt <= now.addingTimeInterval(300) { unique[key(snapshot)] = snapshot }
-        let historyNow = max(now, ledger.updatedAt)
-        quotaHistory = Array(unique.values.filter { $0.observedAt >= historyNow.addingTimeInterval(-31 * 86_400) }
+        let historyNow = max(now, nextLedger.updatedAt)
+        let nextQuota = Array(unique.values.filter { $0.observedAt >= historyNow.addingTimeInterval(-31 * 86_400) }
             .sorted { $0.observedAt == $1.observedAt ? key($0) < key($1) : $0.observedAt < $1.observedAt }.suffix(8_000))
+        // A disabled source can cancel its scan while the history actor is merging observations.
+        guard !Task.isCancelled else { return current() }
+        ledger = nextLedger; quotaHistory = nextQuota
+        if canWriteTokens && tokenError == nil && (ledger.records != savedLedger.records || ledger.archivedMonths != savedLedger.archivedMonths || ledger.capacityLimited != savedLedger.capacityLimited) {
+            do { try tokens.save(ledger); savedLedger = ledger }
+            catch { tokenError = "Token 历史处理或保存失败，保留可用记录：" + error.localizedDescription }
+        }
         if canWriteQuota && quotaHistory != savedQuota {
             do {
                 if FileManager.default.fileExists(atPath: quotaURL.path) {
@@ -53,8 +63,7 @@ public actor AIUsageHistoryStore {
                 savedQuota = quotaHistory
             } catch { quotaError = "额度历史保存失败：" + error.localizedDescription }
         }
-        return .init(ledger: ledger, quotaHistory: quotaHistory, monthlySummaries: (try? ledger.monthlySummaries(now: now)) ?? [],
-                     tokenError: tokenError, quotaError: quotaError)
+        return current()
     }
     public func flush() throws {
         if canWriteTokens && (ledger.records != savedLedger.records || ledger.archivedMonths != savedLedger.archivedMonths || ledger.capacityLimited != savedLedger.capacityLimited) {

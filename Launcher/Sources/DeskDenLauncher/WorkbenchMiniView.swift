@@ -112,7 +112,10 @@ struct WorkbenchMiniPanelView: View {
 
     private var available: [WorkbenchMiniCardID] { WorkbenchMiniCardID.builtIn + externalProviders.map { .provider($0.id) } + balances.map { .apiBalance($0.id) } }
     private var current: WorkbenchTopEntryPreferences { draft ?? preferences }
-    private var active: [WorkbenchMiniCardID] { current.activeCards(available: available) }
+    private var optInCards: Set<WorkbenchMiniCardID> {
+        Set(sourceKinds.compactMap { $0.value == .iproyal ? .provider($0.key) : nil })
+    }
+    private var active: [WorkbenchMiniCardID] { current.activeCards(available: available, requiringOptIn: optInCards) }
     private var placements: [WorkbenchMiniPlacement] { WorkbenchMiniPacking.pack(active) }
     private var columns: Int { (placements.map(\.column).max() ?? -1) + 1 }
 
@@ -153,6 +156,7 @@ struct WorkbenchMiniPanelView: View {
                                     .allowsHitTesting(false).accessibilityHidden(true).zIndex(10)
                             }
                         }.frame(width: boardWidth, height: WorkbenchMiniLayout.sectionHeight, alignment: .topLeading)
+                            .accessibilityElement(children: .contain)
                             .coordinateSpace(name: "mini-board")
                             .contentShape(Rectangle())
                             .highPriorityGesture(DragGesture(minimumDistance: 7, coordinateSpace: .named("mini-board"))
@@ -283,7 +287,7 @@ struct WorkbenchMiniPanelView: View {
             .buttonStyle(WBTextActionButtonStyle()).help(title).accessibilityLabel(title).accessibilityIdentifier(identifier)
     }
     private func beginEditing() {
-        if draft == nil { var value = preferences; value.materializeLayout(available: available); draft = value }
+        if draft == nil { var value = preferences; value.materializeLayout(available: available, requiringOptIn: optInCards); draft = value }
         editing = true
     }
     private func cancelEditing() {
@@ -301,10 +305,10 @@ struct WorkbenchMiniPanelView: View {
         }
         draft = nil; editing = false; configuring = false; finishConfiguration()
     }
-    private func editVisibility(_ id: WorkbenchMiniCardID, _ visible: Bool) { beginEditing(); draft?.setCard(id, visible: visible) }
+    private func editVisibility(_ id: WorkbenchMiniCardID, _ visible: Bool) { beginEditing(); draft?.setCard(id, visible: visible, requiresOptIn: optInCards.contains(id)) }
     private func restoreDraft() {
         beginEditing(); var value = WorkbenchTopEntryPreferences(); value.enabled = preferences.enabled; value.mode = preferences.mode
-        value.materializeLayout(available: available); value.usesDefaultLayout = true; draft = value; page = 0
+        value.materializeLayout(available: available, requiringOptIn: optInCards); value.usesDefaultLayout = true; draft = value; page = 0
     }
     private func cardSurface(_ id: WorkbenchMiniCardID) -> some View {
         cardContent(id).padding(.horizontal, 12).padding(.vertical, 8)
@@ -328,9 +332,15 @@ struct WorkbenchMiniPanelView: View {
         return Group {
             if editing {
                 content
-                    .accessibilityAction(named: Text("前移")) { Task { @MainActor in guard editing else { return }; move(id, forward: false, capacity: capacity) } }
-                    .accessibilityAction(named: Text("后移")) { Task { @MainActor in guard editing else { return }; move(id, forward: true, capacity: capacity) } }
-                    .accessibilityAction(named: Text("隐藏卡片")) { Task { @MainActor in guard editing else { return }; editVisibility(id, false) } }
+                    .accessibilityAction(named: Text("前移"), Self.accessibleEdit {
+                        if editing { move(id, forward: false, capacity: capacity) }
+                    })
+                    .accessibilityAction(named: Text("后移"), Self.accessibleEdit {
+                        if editing { move(id, forward: true, capacity: capacity) }
+                    })
+                    .accessibilityAction(named: Text("隐藏卡片"), Self.accessibleEdit {
+                        if editing { editVisibility(id, false) }
+                    })
             } else { content }
         }
         .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(editing && focusedCard == id ? colors.accent.opacity(0.5) : .clear, lineWidth: 1).allowsHitTesting(false))
@@ -341,6 +351,10 @@ struct WorkbenchMiniPanelView: View {
                     .accessibilityIdentifier("mini-hide-" + id.rawValue).offset(x: 4, y: -4)
             }
         }
+    }
+    // AppKit can invoke named accessibility actions from its AX service thread.
+    private nonisolated static func accessibleEdit(_ edit: @escaping @MainActor @Sendable () -> Void) -> @Sendable () -> Void {
+        { Task { @MainActor in edit() } }
     }
     private func move(_ id: WorkbenchMiniCardID, forward: Bool, capacity: Int) {
         guard let index = active.firstIndex(of: id) else { return }
@@ -378,16 +392,25 @@ struct WorkbenchMiniPanelView: View {
             quota(providers.first { $0.provider == (id == .codex ? .codex : .claude) }, id: id)
         case .traffic:
             VStack(spacing: 4) { heading(id, ""); valueRow(device.periodTraffic, percent(device.trafficFraction)); meter(device.trafficFraction) }.help(device.trafficNote)
-        case .disk:
-            VStack(spacing: 4) { heading(id, device.diskStatus); valueRow(device.disk, percent(device.diskFraction)); meter(device.diskFraction) }.help(device.diskNote + (device.diskStatus.isEmpty ? "" : "\n" + device.diskStatus))
-        case .memory:
-            VStack(spacing: 4) { heading(id, device.memoryStatus); valueRow(device.memory, percent(device.memoryFraction)); meter(device.memoryFraction, color: DeviceAppearance.pressure(device.memoryPressureState, palette: palette)) }
-                .help("内存为已用 / 总量；压力由系统独立指标提供。" + device.memoryPressure + (device.note ?? ""))
+        case .capacity:
+            VStack(alignment: .leading, spacing: 6) {
+                heading(id, "")
+                capacityReading("存储空间", value: device.disk, fraction: device.diskFraction, status: device.diskStatus)
+                capacityReading("统一内存", value: device.memory, fraction: device.memoryFraction, status: device.memoryStatus,
+                                color: DeviceAppearance.pressure(device.memoryPressureState, palette: palette))
+            }.help([device.diskNote, device.memoryPressure, device.note].compactMap { $0 }.joined(separator: "\n"))
+        case .cpu:
+            VStack(alignment: .leading, spacing: 6) {
+                heading(id, device.cpuStatus)
+                Text(device.cpu).font(.system(size: 24)).monospacedDigit()
+                meter(device.cpuFraction)
+                valueRow("用户进程 " + device.cpuUser, "系统 " + device.cpuSystem)
+            }
         case .todo:
             VStack(alignment: .leading, spacing: 3) {
                 heading(id, agenda.reminder?.note ?? "")
-                Text(agenda.reminder?.title ?? agenda.reminderStatus).font(.system(size: 12)).lineLimit(1)
-                Text(agenda.reminder?.dateText ?? "").font(.system(size: 11)).foregroundStyle(palette.secondary).lineLimit(1)
+                Text(agenda.reminder?.title ?? agenda.reminderStatus).font(.system(size: 13, weight: .medium)).lineLimit(2)
+                if let date = agenda.reminder?.dateText { Text(date).font(.system(size: 11)).foregroundStyle(palette.secondary).lineLimit(1) }
             }.help([agenda.reminder?.title, agenda.reminder?.dateText, agenda.reminder?.note].compactMap { $0 }.joined(separator: " · "))
         case .network:
             VStack(alignment: .leading, spacing: 4) {
@@ -487,6 +510,17 @@ struct WorkbenchMiniPanelView: View {
         HStack(spacing: 4) { Text(left).lineLimit(1).monospacedDigit(); Spacer(minLength: 0); Text(right).foregroundStyle(palette.secondary).lineLimit(1).monospacedDigit() }
             .font(.system(size: 11)).frame(height: 14)
     }
+    private func capacityReading(_ title: String, value: String, fraction: Double?, status: String, color: Color? = nil) -> some View {
+        VStack(spacing: 2) {
+            valueRow(title, value == "—" && !status.isEmpty ? status : value)
+            HStack(spacing: 6) {
+                meter(fraction, color: color)
+                if fraction != nil {
+                    Text(percent(fraction)).font(.system(size: 11)).monospacedDigit().foregroundStyle(palette.secondary)
+                }
+            }.frame(height: 13)
+        }.help([title, value, status].filter { !$0.isEmpty }.joined(separator: " · "))
+    }
     private func percent(_ value: Double?) -> String { UsagePercentage.text(value.map { $0 * 100 }) }
     private func meter(_ fraction: Double?, stale: Bool = false, color: Color? = nil) -> some View {
         GeometryReader { geometry in
@@ -520,7 +554,7 @@ struct WorkbenchMiniPanelView: View {
                     let duration = WorkbenchMiniDeviceData.networkWindowDuration
                     let first = device.networkWindowEnd.addingTimeInterval(-duration)
                     for upload in [false, true] {
-                        let color = upload ? palette.secondary : palette.accent
+                        let color = upload ? palette.upload : palette.download
                         for segment in upload ? uploads : downloads {
                             let locations = segment.map { point in
                                 let value = (upload ? point.upload : point.download)!
@@ -558,7 +592,7 @@ struct WorkbenchMiniPanelView: View {
                 }.font(.system(size: 11)).toggleStyle(.checkbox).clickableCursor()
                 LazyVGrid(columns: [.init(.adaptive(minimum: 145), spacing: 12)], alignment: .leading, spacing: 8) {
                     ForEach(available) { id in
-                        Toggle(title(id), isOn: Binding(get: { current.visibleCards.contains(id) }, set: { editVisibility(id, $0) }))
+                        Toggle(title(id), isOn: Binding(get: { active.contains(id) }, set: { editVisibility(id, $0) }))
                             .font(.system(size: 11)).toggleStyle(.checkbox).clickableCursor().frame(maxWidth: .infinity, alignment: .leading)
                             .accessibilityIdentifier("mini-toggle-" + id.rawValue)
                     }
@@ -584,8 +618,8 @@ struct WorkbenchMiniPanelView: View {
             guard let value = providers.first(where: { $0.provider == (id == .codex ? .codex : .claude) }) else { return "未接入" }
             return ([value.stateText] + value.windows.map { "\($0.label)已用\($0.value)，重置\($0.reset)" } + [value.windows.isEmpty ? value.emptyMessage : value.availabilityNote].compactMap { $0 }).joined(separator: "；")
         case .traffic: return "今日\(device.todayTraffic)；本周期\(device.periodTraffic)"
-        case .disk: return "已用／总量\(device.disk)；\(device.diskStatus)"
-        case .memory: return "已用／总量\(device.memory)；\(device.memoryPressure)；\(device.memoryStatus)"
+        case .capacity: return "存储已用／总量\(device.disk)；\(device.diskStatus)；统一内存已用／总量\(device.memory)；\(device.memoryPressure)；\(device.memoryStatus)"
+        case .cpu: return "总使用率\(device.cpu)；用户进程\(device.cpuUser)；系统\(device.cpuSystem)；\(device.cpuStatus)"
         case .todo: return [agenda.reminder?.title ?? agenda.reminderStatus, agenda.reminder?.dateText, agenda.reminder?.note].compactMap { $0 }.joined(separator: "；")
         case .network: return "下载\(device.download)；上传\(device.upload)；全部本机网络；\(device.networkStatus)"
         case .thermal: return "\(thermalStatus.title)；CPU \(device.temperature)；GPU \(device.gpuTemperature)；左风扇\(device.leftFan)；右风扇\(device.rightFan)" + (device.thermalUpdating ? "；更新中" : "")
@@ -601,7 +635,7 @@ extension WorkbenchMiniCardID {
     var title: String {
         switch self {
         case .codex: "Codex"; case .claude: "Claude"; case .traffic: "今日流量"
-        case .disk: "存储空间"; case .memory: "统一内存"; case .todo: "最近待办"
+        case .capacity: "存储与内存"; case .cpu: "CPU 使用率"; case .todo: "最近待办"
         case .network: "网络速度"; case .thermal: "散热状态"; default: "外部用量"
         }
     }

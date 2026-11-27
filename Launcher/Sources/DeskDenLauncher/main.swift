@@ -244,7 +244,18 @@ if CommandLine.arguments.contains("--control-surface-check") {
     }
     application.run()
 } else if CommandLine.arguments.contains("--form-check") {
-    Task { await prepareNativeCheckWindows(); let failures = await DeviceMonitoringFormChecks.run(); exit(failures == 0 ? 0 : 1) }
+    Task {
+        if CommandLine.arguments.contains("--offscreen-only") {
+            _ = application.setActivationPolicy(.accessory)
+            _ = await NativeUIFixtureAccessibility.prepareOwnProcessBridge()
+            let result = await NetworkRecordsPageChecks.run(offscreen: true)
+            print("Network offscreen history: \(result.count) checks, \(result.failures) failures")
+            exit(result.count > 0 && result.failures == 0 ? 0 : 1)
+        }
+        await prepareNativeCheckWindows()
+        let failures = await DeviceMonitoringFormChecks.run()
+        exit(failures == 0 ? 0 : 1)
+    }
     application.run()
 } else if CommandLine.arguments.contains("--device-check") {
     Task { await prepareNativeCheckWindows(); let failures = await DeviceModuleChecks.run(); exit(failures == 0 ? 0 : 1) }

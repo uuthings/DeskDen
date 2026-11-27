@@ -66,10 +66,10 @@ private actor FixtureClaudeSubscription: ClaudeSubscriptionProviding {
         defer { try? fm.removeItem(at: root) }
         var failures = 0, checks = 0
         func check(_ value: Bool, _ message: String) { checks += 1; if !value { failures += 1 }; print("\(value ? "PASS" : "FAIL") \(message)") }
-        func fixture(_ name: String) throws -> URL {
+        func fixture(_ name: String, enabled: AIProvider? = nil) throws -> URL {
             let base = root.appendingPathComponent(name), directory = base.appendingPathComponent("AIUsage")
             try fm.createDirectory(at: directory, withIntermediateDirectories: true)
-            let sources = AIProvider.allCases.map { AIUsageSourceConfiguration(provider: $0, enabled: false, sessionsPath: base.appendingPathComponent("unused-sessions-" + $0.rawValue).path) }
+            let sources = AIProvider.allCases.map { AIUsageSourceConfiguration(provider: $0, enabled: $0 == enabled, sessionsPath: base.appendingPathComponent("unused-sessions-" + $0.rawValue).path) }
             try JSONEncoder().encode(sources).write(to: directory.appendingPathComponent("sources.json"))
             return base
         }
@@ -117,7 +117,7 @@ private actor FixtureClaudeSubscription: ClaudeSubscriptionProviding {
               && membershipModel.configuration(for: .codex).manualSnapshot == nil && membershipModel.quotaHistory.contains { $0.source == .manual },
               "one-click Codex waits for a fresh automatic reading, clears its manual override and retains historical manual observations")
 
-        let syncBase = try fixture("claude-statusline-sync")
+        let syncBase = try fixture("claude-statusline-sync", enabled: .claude)
         let settingsDirectory = syncBase.appendingPathComponent("Claude settings")
         try fm.createDirectory(at: settingsDirectory, withIntermediateDirectories: true)
         let settingsURL = settingsDirectory.appendingPathComponent("settings.json")
@@ -208,7 +208,7 @@ private actor FixtureClaudeSubscription: ClaudeSubscriptionProviding {
         catch { check(true, "status-line host refuses a symlink output") }
 
         func connectionFixture(_ name: String, service: FixtureClaudeSubscription) throws -> (AIUsageModel, URL, URL) {
-            let base = try fixture(name), settings = base.appendingPathComponent("Claude config")
+            let base = try fixture(name, enabled: .claude), settings = base.appendingPathComponent("Claude config")
             try fm.createDirectory(at: settings, withIntermediateDirectories: true)
             return (AIUsageModel(dataDirectory: base, startServices: false, notifications: FixtureAIQuotaNotifications(),
                                  claudeSettingsDirectory: settings, statusLineExecutableURL: executable,
@@ -230,12 +230,24 @@ private actor FixtureClaudeSubscription: ClaudeSubscriptionProviding {
         let failedLogin = await apiKeyModel.connectClaude(.signInSeparately)
         let loginServiceCounts = await apiKeyService.counts()
         check(!failedLogin.isReady && loginServiceCounts.separate == 1 && loginServiceCounts.login == 0
-              && !apiKeyModel.configuration(for: .claude).enabled && !apiKeyModel.claudeUsesSeparateLogin,
-              "a failed separate login is reported honestly without enabling the source or selecting the separate login")
+              && apiKeyModel.configuration(for: .claude).enabled && !apiKeyModel.claudeUsesSeparateLogin,
+              "a failed separate login is reported honestly without changing the source switch or selecting the separate login")
 
         let actualQuota = AIQuotaSnapshot(provider: .claude, observedAt: now, source: .claudeCLI,
             shortWindow: try .init(usedPercent: 13, durationMinutes: 300, resetsAt: reset),
             weeklyWindow: try .init(usedPercent: 27, durationMinutes: 10_080, resetsAt: reset), accountPlan: .pro)
+        let cancelledStoreBase = try fixture("cancelled-history-update")
+        let cancelledQuotaURL = file(cancelledStoreBase, "quota-history.json"), cancelledTokensURL = file(cancelledStoreBase, "token-ledger.json")
+        let cancelledStore = AIUsageHistoryStore(tokens: .init(url: cancelledTokensURL), quotaURL: cancelledQuotaURL,
+            ledger: .init(now: now), quotaHistory: [], canWriteTokens: true, canWriteQuota: true)
+        let skippedHistory = await Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return await cancelledStore.update(records: [], snapshots: [actualQuota], now: now, sourceCapacityLimited: true)
+        }.value
+        try await cancelledStore.flush()
+        check(skippedHistory.quotaHistory.isEmpty && !skippedHistory.ledger.capacityLimited
+              && !fm.fileExists(atPath: cancelledQuotaURL.path) && !fm.fileExists(atPath: cancelledTokensURL.path),
+              "a scan cancelled before its history commit cannot change or persist either ledger")
         let readyService = FixtureClaudeSubscription(.ready(actualQuota), login: .ready(actualQuota))
         let (readyModel, readyBase, readySettings) = try connectionFixture("official-cli-ready", service: readyService)
         let readySettingsURL = readySettings.appendingPathComponent("settings.json")
@@ -290,12 +302,17 @@ private actor FixtureClaudeSubscription: ClaudeSubscriptionProviding {
         check(localResult.isReady && !readyModel.claudeUsesSeparateLogin && localCounts.separate == 1 && localCounts.local == 1,
               "returning to the local login stops using the separate login and keeps the official quota")
         check(readyModel.setEnabled(false, provider: .claude), "a connected Claude source can be disconnected")
+        let retainedSnapshot = readyModel.quotaHistory.filter { $0.provider == .claude }.max { $0.observedAt < $1.observedAt }
         let disconnectedCounts = await readyService.counts()
+        let pausedConnect = await readyModel.connectLocalSubscription(provider: .claude)
+        check(!pausedConnect.isReady && !readyModel.configuration(for: .claude).enabled, "connecting cannot implicitly enable a paused source")
         await refresh(readyModel)
         let afterDisconnectedCounts = await readyService.counts()
         check(disconnectedCounts.fetch == afterDisconnectedCounts.fetch
               && readyModel.providerSummaries.first { $0.provider == .claude }?.state == .disconnected,
               "a disconnected source stops official quota queries while preserving history")
+        check(retainedSnapshot != nil && readyModel.providerSummaries.first { $0.provider == .claude }?.snapshot == retainedSnapshot,
+              "paused automatic quota keeps the most recent measurement visible")
 
         let singleQuota = AIQuotaSnapshot(provider: .claude, observedAt: now, source: .claudeCLI,
             shortWindow: nil, weeklyWindow: try .init(usedPercent: 19, durationMinutes: 10_080, resetsAt: reset))
@@ -359,6 +376,18 @@ private actor FixtureClaudeSubscription: ClaudeSubscriptionProviding {
         let afterCancelledLogin = await cancellableLoginModel.connectLocalSubscription(provider: .claude)
         check(afterCancelledLogin.isReady && !cancellableLoginModel.isConnectingClaudeSubscriptionAccount,
               "a cancelled membership flow releases its connection lock for a later explicit retry")
+        let previousLoginCount = await cancellableLoginService.counts().login
+        let oldLogin = Task { await cancellableLoginModel.connectClaude(.signIn) }
+        for _ in 0..<100 {
+            if await cancellableLoginService.counts().login > previousLoginCount { break }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        let loginStarted = await cancellableLoginService.counts().login > previousLoginCount
+        check(loginStarted && cancellableLoginModel.setEnabled(false, provider: .claude)
+              && cancellableLoginModel.setEnabled(true, provider: .claude), "a Claude source can pause and resume while a login result is outstanding")
+        let oldLoginResult = await oldLogin.value
+        check(!oldLoginResult.isReady && !cancellableLoginModel.quotaHistory.contains(cancelledLoginQuota)
+              && cancellableLoginModel.quotaHistory.contains(actualQuota), "a pre-pause Claude result cannot replace the retained quota after resume")
 
         let quitService = FixtureClaudeSubscription(.ready(actualQuota), delay: .milliseconds(350))
         let (quitModel, _, _) = try connectionFixture("official-cli-quit-cleanup", service: quitService)
@@ -583,9 +612,9 @@ private actor FixtureClaudeSubscription: ClaudeSubscriptionProviding {
         let navigationModel = AIUsageModel(dataDirectory: freshBase, startServices: false, notifications: FixtureAIQuotaNotifications(), claudeSubscription: FixtureClaudeSubscription())
         navigationModel.openSources(fromSettingsPrivacy: true)
         navigationModel.show(.provider(.codex))
-        check(navigationModel.backTitle(overviewTitle: "用量与额度") == "返回来源管理", "AI back labels name the actual immediate parent")
+        check(navigationModel.backTitle(overviewTitle: "用量与额度") == "AI 数据来源", "AI back labels name the actual immediate parent")
         check(!navigationModel.goBack() && navigationModel.destination == .sources, "nested AI routes restore their immediate source")
-        check(navigationModel.backTitle(overviewTitle: "用量与额度") == "返回隐私与锁定", "external AI source navigation keeps its Settings privacy parent label")
+        check(navigationModel.backTitle(overviewTitle: "用量与额度") == "隐私与锁定", "external AI source navigation keeps its Settings privacy parent label")
         check(navigationModel.goBack() && navigationModel.destination == .overview, "privacy-source entry retains external return context")
         navigationModel.present(.manual, provider: .claude); navigationModel.manualDraft.note = "unsaved fixture"
         navigationModel.requestDismissDialog()

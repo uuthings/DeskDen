@@ -52,22 +52,6 @@ struct WorkbenchAppearanceScene: NSViewRepresentable {
     }
 }
 
-/// Appearance-following entries for views that cannot read the environment
-/// palette. Every value comes from ThemePalette; none is defined here.
-enum HomeFluidPalette {
-    static let light = ThemePalette(theme: .qingbiMist, opacity: 0.87, light: true)
-    static let onWhiteInk = light.text
-    static let ink = adaptive { $0.nsText }
-    static let secondary = adaptive { $0.nsSecondary }
-    static let muted = adaptive { $0.nsMuted }
-    static let green = adaptive { $0.nsAccent }
-    private static func adaptive(_ pick: @escaping @Sendable (ThemePalette) -> NSColor) -> Color {
-        Color(nsColor: NSColor(name: nil) { appearance in
-            pick(ThemePalette(light: appearance.bestMatch(from: [.aqua, .darkAqua]) != .darkAqua))
-        })
-    }
-}
-
 struct WorkbenchHomeSurface: View {
     var radius: CGFloat = 15
     var body: some View {

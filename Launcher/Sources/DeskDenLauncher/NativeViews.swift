@@ -9,7 +9,7 @@ enum Palette {
     static var artworkAppearance: LauncherAppearance = .system
     static var glassOpacity: Double = 0.70
     static var workbenchTheme: LauncherTheme = .arWorld
-    static var workbenchPalette: ThemePalette { ThemePalette(theme: workbenchTheme, opacity: glassOpacity, light: isLight) }
+    static var workbenchPalette: ThemePalette { ThemePalette(theme: workbenchTheme, opacity: glassOpacity, light: isLight, appearance: artworkAppearance) }
     static var text: NSColor { workbenchPalette.nsText }
     static var secondary: NSColor { workbenchPalette.nsSecondary }
     static var muted: NSColor { workbenchPalette.nsMuted }

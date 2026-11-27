@@ -3,7 +3,7 @@ import SwiftUI
 import LauncherCore
 
 enum DeviceAppearance {
-    static func pressure(_ value: DevicePressure?, palette: ThemePalette = .init()) -> Color { value == .critical ? palette.critical : value == .warning ? palette.warning : value == nil || value == .unknown ? palette.muted : palette.accent }
+    static func pressure(_ value: DevicePressure?, palette: ThemePalette = .init()) -> Color { value == .critical ? palette.critical : value == .warning ? palette.warning : value == nil || value == .unknown ? palette.muted : palette.success }
     static func storage(_ value: Double?, palette: ThemePalette = .init()) -> Color { palette.usageColor(forPercent: value) }
     static func battery(_ percent: Double, pluggedIn: Bool, palette: ThemePalette = .init()) -> Color {
         guard percent.isFinite, percent >= 0 else { return palette.muted }
@@ -680,7 +680,10 @@ struct DeviceHistoryChart: View {
                     }
                     for index in 0..<(kind == .network || kind == .thermal ? 2 : 1) {
                         let segments = data.segments(series: index, size: size)
-                        let color = index == 0 ? palette.accent : palette.cool
+                        let color: Color = switch kind {
+                        case .network: index == 0 ? palette.download : palette.upload
+                        default: index == 0 ? palette.accent : palette.cool
+                        }
                         for segment in segments where !segment.isEmpty {
                             var path = Path(); path.move(to: segment[0])
                             for curve in DeviceTrendCurve.segments(segment) {
@@ -730,7 +733,7 @@ struct DeviceHistoryChart: View {
                     Spacer(minLength: 0); Text("\(Int(minValue))–\(Int(maxValue))°C · \(minutes == 60 ? "1 小时" : "\(minutes) 分钟")")
                 } else {
                     Text(minutes == 60 ? "1 小时前" : "\(minutes) 分钟前"); Spacer(minLength: 0)
-                    if kind == .network { if showsSeriesLegend { Text("↓ 下载　↑ 上传") } }
+                    if kind == .network { if showsSeriesLegend { legend("↓ 下载", palette.download); legend("↑ 上传", palette.upload) } }
                     else { Text(kind == .memory ? "内存 · 0–100%" : "使用率 · 0–100%") }
                     Spacer(minLength: 0); Text("现在")
                 }

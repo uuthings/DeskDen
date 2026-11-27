@@ -26,6 +26,7 @@ struct UsageConnectionManagerView: View {
     }
     private var entries: [UsageManagedConnection] { manager.connections(app: app) }
     private var bodyHeight: CGFloat { availableHeight > 0 ? min(500, max(260, availableHeight - 132)) : 500 }
+    private var paused: Bool { manager.sourceIsPaused(app: app) }
     private var connectionError: String? {
         if let error = manager.error ?? appearance.storageError { return error }
         if manager.draft.service == .deepseek { return api.storageError }
@@ -149,6 +150,10 @@ struct UsageConnectionManagerView: View {
                              options: UsageConnectionService.allCases.map { (Optional($0), $0.title) })
                         .disabled(!manager.isNew).accessibilityIdentifier("fc.usage.manager.service")
                 }
+                if paused {
+                    Text(UsageConnectionManager.pausedMessage).font(.system(size: 11)).foregroundStyle(palette.secondary)
+                        .accessibilityIdentifier("fc.usage.manager.paused")
+                }
                 connectionFields
                 separator
                 refreshFields
@@ -206,7 +211,7 @@ struct UsageConnectionManagerView: View {
         } else if manager.draft.service == .deepseek {
             field("API Key") {
                 SecureField(manager.isNew ? "填写 DeepSeek API Key" : "留空保留现有 Key", text: $manager.draft.secret)
-                    .textFieldStyle(UsageFieldStyle()).accessibilityIdentifier("fc.usage.manager.secret")
+                    .textFieldStyle(UsageFieldStyle()).disabled(paused && manager.draft.secret.isEmpty).accessibilityIdentifier("fc.usage.manager.secret")
             }
             Text("验证后读取 DeepSeek 官方余额，密钥仅保存在本机钥匙串。").font(.system(size: 11)).foregroundStyle(palette.secondary)
         } else {
@@ -226,10 +231,10 @@ struct UsageConnectionManagerView: View {
                     manager.connectSubscription(app: app, allowDirectorySelection: true,
                                                 claude: ClaudeConnectionPresentation.primaryAction(ai.claudeLoginRemedy))
                 }
-                    .buttonStyle(WBButtonStyle(primary: true)).disabled(manager.busy)
+                    .buttonStyle(WBButtonStyle(primary: true)).disabled(manager.busy || paused)
                     .accessibilityIdentifier("fc.usage.manager.connect-subscription")
             }
-            if provider == .claude && ai.claudeLoginRemedy == .switchInTerminal { ClaudeTerminalSwitchNotice() }
+            if !paused && provider == .claude && ai.claudeLoginRemedy == .switchInTerminal { ClaudeTerminalSwitchNotice() }
             Text(provider == .claude
                  ? "通过本机 Claude Code 查询五小时和每周额度。登录由官方客户端完成，DeskDen 不读取凭据。"
                  : "自动读取本机登录来源并配置额度同步，无需填写密钥或选择额度文件。")
@@ -246,7 +251,7 @@ struct UsageConnectionManagerView: View {
                         Button(ai.claudeUsesSeparateLogin ? "改回" : "官方登录") {
                             manager.connectSubscription(app: app, claude: ai.claudeUsesSeparateLogin ? .useLocalLogin : .signInSeparately)
                         }
-                        .buttonStyle(WBButtonStyle()).disabled(manager.busy)
+                        .buttonStyle(WBButtonStyle()).disabled(manager.busy || paused)
                         .accessibilityIdentifier("fc.usage.manager.claude-member")
                     }.padding(.top, 8)
                 }
@@ -266,9 +271,9 @@ struct UsageConnectionManagerView: View {
         }
     }
     private func subscriptionStatus(_ provider: AIProvider) -> String {
+        if !ai.configuration(for: provider).enabled { return "上次读数已保留。" }
         if provider == .claude && ai.isRefreshingClaudeSubscription { return "正在向 Claude 官方客户端查询额度…" }
         if ai.isRefreshing { return "正在读取本机用量元数据…" }
-        if !ai.configuration(for: provider).enabled { return "自动读取已暂停，已有记录保留。" }
         if let summary = ai.providerSummaries.first(where: { $0.provider == provider }) {
             if provider == .claude { return summary.detail }
             if summary.snapshot != nil { return summary.state.title + " · " + summary.accountPlanDescription }
@@ -287,7 +292,7 @@ struct UsageConnectionManagerView: View {
                         .accessibilityIdentifier("fc.usage.manager.browser-check")
                 }
             }
-            HStack { Text("更换订单后重新读取额度。").font(.system(size: 11)).foregroundStyle(palette.muted); Spacer(); Button("读取订单") { manager.verifyOrder(app: app) }.buttonStyle(WBButtonStyle()).accessibilityIdentifier("fc.usage.manager.read-order") }
+            HStack { Text("更换订单后重新读取额度。").font(.system(size: 11)).foregroundStyle(palette.muted); Spacer(); Button("读取订单") { manager.verifyOrder(app: app) }.buttonStyle(WBButtonStyle()).disabled(paused).accessibilityIdentifier("fc.usage.manager.read-order") }
         }
     }
     private var bandwagonFields: some View {
@@ -297,7 +302,7 @@ struct UsageConnectionManagerView: View {
             }
             field("API Key") {
                 SecureField(manager.canKeepTrafficCredential ? "留空保留现有 Key" : "填写此实例的 API Key", text: $manager.draft.secret)
-                    .textFieldStyle(UsageFieldStyle()).accessibilityIdentifier("fc.usage.manager.secret")
+                    .textFieldStyle(UsageFieldStyle()).disabled(paused && manager.draft.secret.isEmpty).accessibilityIdentifier("fc.usage.manager.secret")
             }
             HStack(alignment: .top, spacing: 12) {
                 Text("在 KiwiVM → API → Show API Key 获取此实例信息，验证后保存在本机钥匙串。").font(.system(size: 11)).foregroundStyle(palette.secondary)
@@ -312,7 +317,7 @@ struct UsageConnectionManagerView: View {
                 field("刷新频率") {
                     if manager.draft.service?.trafficKind != nil {
                         WBSelect("刷新频率", selection: Binding(get: { refreshSelection }, set: selectRefresh), options: [
-                            ("smart", "智能更新 · 1–6 小时"), ("1", "每 1 小时"), ("6", "每 6 小时"), ("24", "每 24 小时"), ("custom", "自定义间隔"), ("manual", "仅手动刷新")
+                            ("smart", "智能更新 · 1–6 小时"), ("1", "每 1 小时"), ("6", "每 6 小时"), ("24", "每 24 小时"), ("custom", "自定义间隔")
                         ]).accessibilityIdentifier("fc.usage.manager.frequency")
                     } else {
                         Text(manager.draft.service == .deepseek ? "自动检查 · 每 30 分钟" : manager.draft.service?.aiProvider != nil ? "自动读取 · 每分钟" : "选择服务后显示")
@@ -333,13 +338,11 @@ struct UsageConnectionManagerView: View {
         }
     }
     private var refreshSelection: String {
-        if !manager.draft.enabled { return "manual" }
         if manager.draft.minimumHours == "1", manager.draft.maximumHours == "6" { return "smart" }
         if manager.draft.minimumHours == manager.draft.maximumHours, ["1", "6", "24"].contains(manager.draft.minimumHours) { return manager.draft.minimumHours }
         return "custom"
     }
     private func selectRefresh(_ value: String) {
-        manager.draft.enabled = value != "manual"
         if value == "smart" { manager.draft.minimumHours = "1"; manager.draft.maximumHours = "6" }
         else if ["1", "6", "24"].contains(value) { manager.draft.minimumHours = value; manager.draft.maximumHours = value }
         else if value == "custom", refreshSelection != "custom" { manager.draft.minimumHours = "1"; manager.draft.maximumHours = "12" }

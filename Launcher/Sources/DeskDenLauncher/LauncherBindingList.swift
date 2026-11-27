@@ -13,7 +13,7 @@ import LauncherCore
         setAccessibilityIdentifier("fc.launcher.bindingList")
         let settings=owner.configuration.settings
         let light=settings.workbenchAppearance.usesLightPalette
-        let palette=ThemePalette(theme:settings.workbenchTheme,opacity:settings.glassOpacity,light:light)
+        let palette=ThemePalette(theme:settings.workbenchTheme,opacity:settings.glassOpacity,light:light,appearance:settings.workbenchAppearance)
         let keys=LauncherPresentationPolicy.visibleKeys(settings:settings,bindings:owner.bindings,editing:owner.isEditing)
         let document=FlippedView(frame:NSRect(x:0,y:0,width:frame.width,height:max(frame.height,CGFloat(keys.count)*52+8)))
         document.autoresizingMask=[.width];documentView=document

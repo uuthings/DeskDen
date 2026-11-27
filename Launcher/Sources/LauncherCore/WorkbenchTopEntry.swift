@@ -18,14 +18,16 @@ public struct WorkbenchMiniCardID: RawRepresentable, Codable, Hashable, Identifi
     public static let codex = Self(rawValue: "codex")
     public static let claude = Self(rawValue: "claude")
     public static let traffic = Self(rawValue: "traffic")
-    public static let disk = Self(rawValue: "disk")
-    public static let memory = Self(rawValue: "memory")
+    public static let capacity = Self(rawValue: "capacity")
+    public static let cpu = Self(rawValue: "cpu")
     public static let todo = Self(rawValue: "todo")
     public static let network = Self(rawValue: "network")
     public static let thermal = Self(rawValue: "thermal")
-    public static let builtIn: [Self] = [.network, .thermal, .disk, .memory, .todo, .codex, .claude, .traffic]
-    public static let defaultVisible: [Self] = [.network, .thermal, .disk, .memory, .todo, .codex, .claude]
-    private static let legacyOrder: [Self] = [.codex, .claude, .traffic, .disk, .memory, .todo, .network, .thermal]
+    public static let builtIn: [Self] = [.network, .thermal, .capacity, .todo, .codex, .claude, .cpu, .traffic]
+    public static let defaultVisible: [Self] = [.network, .thermal, .capacity, .todo, .codex, .claude, .cpu]
+    fileprivate static let disk = Self(rawValue: "disk")
+    fileprivate static let memory = Self(rawValue: "memory")
+    fileprivate static let legacyOrder: [Self] = [.codex, .claude, .traffic, .disk, .memory, .todo, .network, .thermal]
     /// Leaves room for all configured sources and retained positions of removed
     /// sources, while keeping the serialized layout below the store size limit.
     public static let maximumLayoutCount = 256
@@ -41,7 +43,7 @@ public struct WorkbenchMiniCardID: RawRepresentable, Codable, Hashable, Identifi
     }
     public var isValid: Bool { Self.builtIn.contains(self) || providerID.map { Self.provider($0) == self } == true || apiBalanceID.map { Self.apiBalance($0) == self } == true }
     /// Six units fit one column: three small cards or two medium cards.
-    public var span: Int { [.disk, .memory, .todo, .traffic].contains(self) ? 2 : 3 }
+    public var span: Int { self == .traffic ? 2 : 3 }
     static func isLegacyDefault(_ order: [Self], visible: [Self]) -> Bool { order == legacyOrder && Set(visible) == Set(legacyOrder) }
     public init(from decoder: Decoder) throws { rawValue = try decoder.singleValueContainer().decode(String.self) }
     public func encode(to encoder: Encoder) throws { var value = encoder.singleValueContainer(); try value.encode(rawValue) }
@@ -69,11 +71,12 @@ public enum WorkbenchMiniPacking {
 }
 
 public struct WorkbenchTopEntryPreferences: Codable, Equatable, Sendable {
-    public var schemaVersion = 3
+    public var schemaVersion = 4
     public var enabled = true
     public var mode: WorkbenchTopEntryMode = .summary
     public var cardOrder = WorkbenchMiniCardID.builtIn
     public var visibleCards = WorkbenchMiniCardID.defaultVisible
+    public var optedInProviders: Set<UUID> = []
     public var usesDefaultLayout = true
     public var showDate = true
     public var showWeather = true
@@ -85,7 +88,7 @@ public struct WorkbenchTopEntryPreferences: Codable, Equatable, Sendable {
                 switch section {
                 case .context: showDate || showWeather
                 case .agenda: visibleCards.contains(.todo)
-                case .device: visibleCards.contains { [.traffic, .disk, .memory, .network, .thermal].contains($0) }
+                case .device: visibleCards.contains { [.traffic, .capacity, .cpu, .network, .thermal].contains($0) }
                 case .ai: visibleCards.contains { $0 == .codex || $0 == .claude || $0.providerID != nil }
                 }
             }
@@ -103,12 +106,12 @@ public struct WorkbenchTopEntryPreferences: Codable, Equatable, Sendable {
     public init() {}
 
     private enum CodingKeys: String, CodingKey {
-        case schemaVersion, enabled, mode, visibleSections, cardOrder, visibleCards, showDate, showWeather, showSeconds, usesDefaultLayout
+        case schemaVersion, enabled, mode, visibleSections, cardOrder, visibleCards, showDate, showWeather, showSeconds, usesDefaultLayout, optedInProviders
     }
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         let version = try values.decode(Int.self, forKey: .schemaVersion)
-        guard (1...3).contains(version) else { throw LauncherError.storage("顶部入口设置版本无法读取，原文件已保留。") }
+        guard (1...4).contains(version) else { throw LauncherError.storage("顶部入口设置版本无法读取，原文件已保留。") }
         enabled = try values.decode(Bool.self, forKey: .enabled)
         mode = try values.decode(WorkbenchTopEntryMode.self, forKey: .mode)
         // This additive field keeps existing enabled/mode choices intact. An
@@ -128,10 +131,31 @@ public struct WorkbenchTopEntryPreferences: Codable, Equatable, Sendable {
         showSeconds = try values.decodeIfPresent(Bool.self, forKey: .showSeconds) ?? false
         usesDefaultLayout = try values.decodeIfPresent(Bool.self, forKey: .usesDefaultLayout)
             ?? (version == 1 ? visibleSections == WorkbenchMiniSection.allCases : WorkbenchMiniCardID.isLegacyDefault(cardOrder, visible: visibleCards))
-        if version < 3 && usesDefaultLayout {
-            cardOrder = WorkbenchMiniCardID.builtIn; visibleCards = WorkbenchMiniCardID.defaultVisible
+        if version == 4 {
+            optedInProviders = try values.decode(Set<UUID>.self, forKey: .optedInProviders)
+        } else {
+            if version >= 2 {
+                try validateLayout(required: WorkbenchMiniCardID.legacyOrder)
+                let oldVisible = Set(visibleCards)
+                var addedCapacity = false
+                cardOrder = cardOrder.compactMap { card in
+                    guard card == .disk || card == .memory else { return card }
+                    guard !addedCapacity else { return nil }
+                    addedCapacity = true
+                    return .capacity
+                }
+                cardOrder.append(.cpu)
+                visibleCards = cardOrder.filter { card in
+                    card == .capacity ? oldVisible.contains(.disk) || oldVisible.contains(.memory) : oldVisible.contains(card)
+                }
+            }
+            if usesDefaultLayout {
+                let external = cardOrder.filter { $0.providerID != nil || $0.apiBalanceID != nil }
+                let selectedExternal = visibleCards.filter { external.contains($0) }
+                cardOrder = WorkbenchMiniCardID.builtIn + external
+                visibleCards = WorkbenchMiniCardID.defaultVisible + selectedExternal
+            }
         }
-        schemaVersion = 3
     }
     public func encode(to encoder: Encoder) throws {
         var values = encoder.container(keyedBy: CodingKeys.self)
@@ -144,36 +168,52 @@ public struct WorkbenchTopEntryPreferences: Codable, Equatable, Sendable {
         try values.encode(showWeather, forKey: .showWeather)
         try values.encode(showSeconds, forKey: .showSeconds)
         try values.encode(usesDefaultLayout, forKey: .usesDefaultLayout)
+        try values.encode(optedInProviders.sorted { $0.uuidString < $1.uuidString }, forKey: .optedInProviders)
     }
     public func validate() throws {
-        guard schemaVersion == 3 else { throw LauncherError.storage("顶部入口设置版本无法读取，原文件已保留。") }
+        guard schemaVersion == 4 else { throw LauncherError.storage("顶部入口设置版本无法读取，原文件已保留。") }
+        try validateLayout(required: WorkbenchMiniCardID.builtIn)
+        guard optedInProviders.allSatisfy({ cardOrder.contains(.provider($0)) }) else {
+            throw LauncherError.storage("迷你信息显示设置引用了未知用量来源，原文件已保留。")
+        }
+    }
+    private func validateLayout(required: [WorkbenchMiniCardID]) throws {
+        let builtIn = Set(required)
         guard cardOrder.count <= WorkbenchMiniCardID.maximumLayoutCount, Set(cardOrder).count == cardOrder.count,
-              cardOrder.allSatisfy(\.isValid), Set(WorkbenchMiniCardID.builtIn).isSubset(of: Set(cardOrder)),
+              cardOrder.allSatisfy({ builtIn.contains($0) || (($0.providerID != nil || $0.apiBalanceID != nil) && $0.isValid) }),
+              builtIn.isSubset(of: Set(cardOrder)),
               Set(visibleCards).count == visibleCards.count, Set(visibleCards).isSubset(of: Set(cardOrder)) else {
             throw LauncherError.storage("迷你信息显示设置包含重复项目，原文件已保留。")
         }
     }
-    public func activeCards(available: [WorkbenchMiniCardID]) -> [WorkbenchMiniCardID] {
-        let selected = Set(visibleCards), valid = Set(available)
+    public func activeCards(available: [WorkbenchMiniCardID], requiringOptIn: Set<WorkbenchMiniCardID> = []) -> [WorkbenchMiniCardID] {
+        let eligible = available.filter { !requiringOptIn.contains($0) || $0.providerID.map(optedInProviders.contains) == true }
+        let selected = Set(visibleCards), valid = Set(eligible)
         let stored = cardOrder.filter { selected.contains($0) && valid.contains($0) }
-        return usesDefaultLayout ? stored + available.filter { !cardOrder.contains($0) } : stored
+        return usesDefaultLayout ? stored + eligible.filter { !cardOrder.contains($0) } : stored
     }
-    public mutating func materializeLayout(available: [WorkbenchMiniCardID]) {
-        let active = activeCards(available: available)
+    public mutating func materializeLayout(available: [WorkbenchMiniCardID], requiringOptIn: Set<WorkbenchMiniCardID> = []) {
+        let active = activeCards(available: available, requiringOptIn: requiringOptIn)
         let missing = available.filter { !cardOrder.contains($0) }
         if cardOrder.count + missing.count > WorkbenchMiniCardID.maximumLayoutCount {
             let retained = Set(available)
             cardOrder.removeAll { !WorkbenchMiniCardID.builtIn.contains($0) && !retained.contains($0) }
+            optedInProviders.formIntersection(cardOrder.compactMap(\.providerID))
         }
         for card in available where !cardOrder.contains(card) && cardOrder.count < WorkbenchMiniCardID.maximumLayoutCount { cardOrder.append(card) }
         visibleCards = active.filter { cardOrder.contains($0) }; usesDefaultLayout = false
     }
-    public mutating func setCard(_ card: WorkbenchMiniCardID, visible: Bool) {
+    public mutating func setCard(_ card: WorkbenchMiniCardID, visible: Bool, requiresOptIn: Bool = false) {
         guard card.isValid else { return }
         usesDefaultLayout = false
         if !cardOrder.contains(card), cardOrder.count < WorkbenchMiniCardID.maximumLayoutCount { cardOrder.append(card) }
         visibleCards.removeAll { $0 == card }
-        if visible, cardOrder.contains(card) { visibleCards.append(card) }
+        if visible, cardOrder.contains(card) {
+            visibleCards.append(card)
+            if requiresOptIn, let id = card.providerID { optedInProviders.insert(id) }
+        } else if let id = card.providerID {
+            optedInProviders.remove(id)
+        }
     }
     public mutating func moveCard(_ card: WorkbenchMiniCardID, relativeTo target: WorkbenchMiniCardID, after: Bool) {
         guard card != target, cardOrder.contains(card), cardOrder.contains(target) else { return }

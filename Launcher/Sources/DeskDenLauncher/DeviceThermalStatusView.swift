@@ -10,7 +10,7 @@ extension DeviceThermalPresentation {
 extension DeviceThermalLevel {
     func color(palette: ThemePalette) -> Color {
         switch self {
-        case .normal: palette.accent
+        case .normal: palette.success
         case .warning: palette.warning
         case .critical: palette.critical
         case .unknown: palette.muted

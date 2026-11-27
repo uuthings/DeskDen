@@ -8,6 +8,7 @@ import LauncherCore
     static func connect(model: AIUsageModel, provider: AIProvider) async -> AISubscriptionConnectionResult {
         let result = await model.connectLocalSubscription(provider: provider)
         guard case .authorizationRequired = result else { return result }
+        guard model.configuration(for: provider).enabled else { return .failed(message: UsageConnectionManager.pausedMessage) }
         let panel = NSOpenPanel()
         panel.title = "选择 " + provider.title + " 本机会话目录"
         panel.message = result.message + " 仅读取用量元数据，不保存对话正文。"
@@ -22,6 +23,7 @@ import LauncherCore
             } else { panel.begin { continuation.resume(returning: $0) } }
         }
         guard response == .OK, let url = panel.url else { return result }
+        guard model.configuration(for: provider).enabled else { return .failed(message: UsageConnectionManager.pausedMessage) }
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
         guard model.useLocalSubscriptionDirectory(url, provider: provider) else {
@@ -268,9 +270,10 @@ struct UsageAIEditorView: View {
                     try candidate.validate()
                 } catch { appearance.errorMessage = error.localizedDescription; return }
                 let previous = ai.configuration(for: editor.provider).declaredPlan
-                guard ai.setDeclaredPlan(editor.declaredPlan, provider: editor.provider) else { return }
+                let planChanged = editor.declaredPlan != editor.originalPlan && editor.declaredPlan != previous
+                if planChanged, !ai.setDeclaredPlan(editor.declaredPlan, provider: editor.provider) { return }
                 if appearance.saveAppearance(value, for: UsagePresentationSourceID.ai(editor.provider)) { presentation.aiEditor = nil }
-                else { _ = ai.setDeclaredPlan(previous, provider: editor.provider) }
+                else if planChanged { _ = ai.setDeclaredPlan(previous, provider: editor.provider) }
             }.buttonStyle(WBButtonStyle(primary: true)).accessibilityIdentifier("fc.usage.ai-editor.save")
         }.accessibilityIdentifier("fc.usage.ai-editor")
     }
@@ -480,14 +483,18 @@ struct UsageAPIBalanceEditorView: View {
     @ObservedObject var presentation: ProviderUsagePresentation
     @ObservedObject var appearance: UsagePresentationModel
     @Environment(\.workbenchPalette) private var palette
+    private var paused: Bool {
+        guard let id = editor.original?.id ?? editor.savedSourceID else { return false }
+        return model.sources.first { $0.id == id }?.enabled != true
+    }
     var body: some View {
         WorkbenchDialogFrame(title: editor.original == nil ? "连接 DeepSeek API" : "编辑 DeepSeek API", dismiss: presentation.requestCloseAPIEditor) {
             VStack(alignment: .leading, spacing: 16) {
                 VStack(alignment: .leading, spacing: 6) { Text("卡片名称").font(.system(size: 12)); TextField("DeepSeek", text: $editor.name).textFieldStyle(UsageFieldStyle()) }
                 VStack(alignment: .leading, spacing: 6) {
                     Text("API Key").font(.system(size: 12))
-                    SecureField(editor.original == nil ? "填写 DeepSeek API Key" : "留空保留现有 Key", text: $editor.secret).textFieldStyle(UsageFieldStyle()).accessibilityIdentifier("fc.usage.api.secret")
-                    Text("仅调用 DeepSeek 官方余额接口；Key 保存在本机钥匙串，不写入卡片设置或日志。").font(.system(size: 11)).foregroundStyle(palette.secondary)
+                    SecureField(editor.original == nil ? "填写 DeepSeek API Key" : "留空保留现有 Key", text: $editor.secret).textFieldStyle(UsageFieldStyle()).disabled(paused && editor.secret.isEmpty).accessibilityIdentifier("fc.usage.api.secret")
+                    Text(paused ? UsageConnectionManager.pausedMessage : "仅调用 DeepSeek 官方余额接口；Key 保存在本机钥匙串，不写入卡片设置或日志。").font(.system(size: 11)).foregroundStyle(palette.secondary)
                 }
                 UsageCategoryPicker(selection: $editor.display.categoryID, defaultID: "api-balance", appearance: appearance)
                 UsageIconPicker(selection: $editor.display.icon, appearance: appearance)
@@ -539,7 +546,7 @@ struct UsageAPIBalanceCard: View {
                 Spacer(minLength: 3)
                 // A capsule only when the state needs words (现行规范 9.3, U2).
                 if let status { WBStatusPill(title: status) }
-            }.frame(height: 36)
+            }.padding(.trailing, 39).frame(height: 36)
             if let snapshot = state.snapshot {
                 ForEach(snapshot.balances) { balance in
                     VStack(alignment: .leading, spacing: 3) {
@@ -556,7 +563,7 @@ struct UsageAPIBalanceCard: View {
             HStack(spacing: 4) {
                 if refreshing { Text("正在更新") }
                 else if let snapshot = state.snapshot {
-                    UsageObservationAgeLabel(date: snapshot.observedAt, prefix: state.message != nil ? "更新失败 · 上次读数 " : !source.enabled ? "已暂停 · 上次读数 " : "更新于 ", timeZone: timeZone).lineLimit(1)
+                    UsageObservationAgeLabel(date: snapshot.observedAt, prefix: !source.enabled ? "已暂停 · 上次读数 " : state.message != nil ? "更新失败 · 上次读数 " : "更新于 ", timeZone: timeZone).lineLimit(1)
                 } else { Text(state.message != nil ? "更新失败 · 尚无有效读数" : "尚无有效读数") }
                 Spacer(minLength: 0)
             }.font(.system(size: 11)).foregroundStyle(palette.muted).padding(.top, 8)

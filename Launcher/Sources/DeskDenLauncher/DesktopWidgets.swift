@@ -27,7 +27,7 @@ final class DesktopWidgetsController: NSObject, NSWindowDelegate {
         }
     }
 
-    func apply(_ cards: [DesktopCardPreference], opacity: Double, light: Bool, theme: LauncherTheme = .arWorld) {
+    func apply(_ cards: [DesktopCardPreference], opacity: Double, light: Bool, theme: LauncherTheme = .arWorld, appearance: LauncherAppearance = .system) {
         guard !applying else { return }
         applying = true
         self.opacity = opacity; self.light = light; self.theme = theme
@@ -55,7 +55,7 @@ final class DesktopWidgetsController: NSObject, NSWindowDelegate {
             panel.isMovable = !card.locked && !card.clickThrough
             panel.isMovableByWindowBackground = false
             panel.appearance = NSAppearance(named: light ? .aqua : .darkAqua)
-            let root = DesktopWidgetView(card: card, device: device, calendar: calendar, ai: ai, opacity: opacity, light: light, theme: theme,
+            let root = DesktopWidgetView(card: card, device: device, calendar: calendar, ai: ai, opacity: opacity, light: light, theme: theme, artwork: appearance,
                                          open: open, update: { [weak self] changed in self?.onChange(changed) },
                                          moved: { [weak self] in self?.commitPosition(kind) })
             if let host = panel.contentView as? NSHostingView<DesktopWidgetView> { host.rootView = root }
@@ -147,11 +147,12 @@ private struct DesktopWidgetView: View {
     @ObservedObject var ai: AIUsageModel
     let opacity: Double, light: Bool
     let theme: LauncherTheme
+    let artwork: LauncherAppearance
     var open: (WorkbenchRoute) -> Void
     var update: (DesktopCardPreference) -> Void
     var moved: () -> Void
     @State private var showingMenu = false
-    private var palette: ThemePalette { ThemePalette(theme: theme, opacity: opacity, light: light) }
+    private var palette: ThemePalette { ThemePalette(theme: theme, opacity: opacity, light: light, appearance: artwork) }
     var body: some View {
         VStack(alignment: .leading, spacing: 15) {
             HStack(spacing: 8) {
@@ -188,7 +189,7 @@ private struct DesktopWidgetView: View {
         .background(WorkbenchGlass(opacity: opacity, light: light, panel: true))
         .clipShape(RoundedRectangle(cornerRadius: 15))
         .overlay(RoundedRectangle(cornerRadius: 15).strokeBorder(palette.border, lineWidth: 1))
-        .workbenchThemeEnvironment(theme: theme, opacity: opacity, backgroundMotion: false, appearance: light ? .light : .dark)
+        .workbenchThemeEnvironment(theme: theme, opacity: opacity, backgroundMotion: false, appearance: palette.appearance)
         .environment(\.colorScheme, light ? .light : .dark)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("DeskDen \(card.id.title)桌面组件")
@@ -347,7 +348,7 @@ private struct DesktopCardContent: View {
         }
     }
     private func metricColor(_ value: Double?) -> Color { palette.usageColor(forPercent: value) }
-    private func pressureColor(_ pressure: DevicePressure) -> Color { pressure == .critical ? palette.critical : pressure == .warning ? palette.warning : pressure == .normal ? palette.accent : palette.muted }
+    private func pressureColor(_ pressure: DevicePressure) -> Color { pressure == .critical ? palette.critical : pressure == .warning ? palette.warning : pressure == .normal ? palette.success : palette.muted }
 }
 
 struct DesktopCardsView: View {

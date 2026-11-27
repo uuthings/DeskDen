@@ -336,7 +336,7 @@ struct SpaceCleaningHistoryView: View {
 
     private func itemTint(_ item: CleaningHistoryItemDisplay) -> Color {
         if [.failed, .needsReview].contains(item.state) { return palette.warning }
-        if [.trashed, .deleted, .restored].contains(item.state) { return palette.accent }
+        if [.trashed, .deleted, .restored].contains(item.state) { return palette.success }
         return palette.secondary
     }
 }

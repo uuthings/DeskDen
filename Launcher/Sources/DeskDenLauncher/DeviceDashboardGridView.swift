@@ -13,9 +13,10 @@ struct DeviceDashboardRepresentable: NSViewRepresentable {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.workbenchOpacity) private var opacity
     @Environment(\.workbenchTheme) private var theme
+    @Environment(\.workbenchAppearance) private var artwork
     func makeNSView(context: Context) -> DeviceDashboardNSView { DeviceDashboardNSView() }
     func updateNSView(_ view: DeviceDashboardNSView, context: Context) {
-        view.configure(model: model, editing: editing, light: scheme == .light, opacity: opacity, theme: theme, scale: scale, minimumHeight: minimumHeight, expanded: expanded, open: open, heightChanged: heightChanged)
+        view.configure(model: model, editing: editing, light: scheme == .light, opacity: opacity, theme: theme, artwork: artwork, scale: scale, minimumHeight: minimumHeight, expanded: expanded, open: open, heightChanged: heightChanged)
     }
     static func dismantleNSView(_ view: DeviceDashboardNSView, coordinator: ()) { view.rememberScroll(); view.cancelInteraction(); view.dismissPopover(); view.detachObservers() }
 }
@@ -29,6 +30,7 @@ struct DeviceDashboardRepresentable: NSViewRepresentable {
     private var editing = false, light = false, expanded = false
     private var opacity = 0.70
     private var theme: LauncherTheme = .arWorld
+    private var artwork: LauncherAppearance = .system
     private var scale: CGFloat = 1
     private var minimumHeight: CGFloat = 0
     private var open: ((DeviceCardID) -> Void)?
@@ -39,6 +41,7 @@ struct DeviceDashboardRepresentable: NSViewRepresentable {
     private var monitor: Any?
     private var scrollTimer: Timer?
     private var popover: WBContentPopup?
+    private var popoverCard: DeviceCardID?
     private var restoredScroll = false
     private struct Interaction {
         let id: DeviceCardID
@@ -57,12 +60,16 @@ struct DeviceDashboardRepresentable: NSViewRepresentable {
 
     override init(frame: NSRect) { super.init(frame: frame); wantsLayer = true; layer?.masksToBounds = false; setAccessibilityElement(false) }
     required init?(coder: NSCoder) { fatalError() }
-    func configure(model: DeviceStatusModel, editing: Bool, light: Bool, opacity: Double = 0.70, theme: LauncherTheme = .arWorld, scale: CGFloat = 1, minimumHeight: CGFloat = 0, expanded: Bool = false, open: @escaping (DeviceCardID) -> Void, heightChanged: @escaping (CGFloat) -> Void) {
+    func configure(model: DeviceStatusModel, editing: Bool, light: Bool, opacity: Double = 0.70, theme: LauncherTheme = .arWorld, artwork: LauncherAppearance = .system, scale: CGFloat = 1, minimumHeight: CGFloat = 0, expanded: Bool = false, open: @escaping (DeviceCardID) -> Void, heightChanged: @escaping (CGFloat) -> Void) {
         self.model = model; self.open = open; self.heightChanged = heightChanged
         let scale: CGFloat = 1 // Typography stays readable; expanded view allocates useful chart space.
         let minimumHeight = minimumHeight.isFinite ? max(0, minimumHeight) : 0
-        if self.editing != editing || self.light != light || self.expanded != expanded || abs(self.scale - scale) > 0.001 || abs(self.minimumHeight - minimumHeight) > 0.5 { cancelInteraction(); popover?.close() }
-        self.editing = editing; self.light = light; self.opacity = opacity; self.theme = theme; self.expanded = expanded
+        let paletteChanged = self.light != light || self.artwork != artwork || self.opacity != opacity || self.theme != theme
+        if self.editing != editing || self.expanded != expanded || abs(self.scale - scale) > 0.001 || abs(self.minimumHeight - minimumHeight) > 0.5 { cancelInteraction(); dismissPopover() }
+        self.editing = editing; self.light = light; self.opacity = opacity; self.theme = theme; self.artwork = artwork; self.expanded = expanded
+        if paletteChanged, let popover, let id = popoverCard {
+            popover.update(styleContent(model, id: id), theme: theme, opacity: opacity, light: light, artwork: artwork)
+        }
         self.scale = scale; self.minimumHeight = minimumHeight
         if interaction == nil { layoutValue = model.dashboardLayout }
         reconcile(animated: false)
@@ -102,14 +109,14 @@ struct DeviceDashboardRepresentable: NSViewRepresentable {
             let tile: DeviceDashboardTile
             if let old = cards[placement.id] { tile = old }
             else { tile = DeviceDashboardTile(id: placement.id); tile.grid = self; cards[placement.id] = tile; addSubview(tile); tile.frame = placement.frame }
-            tile.update(preference: preference, snapshot: model.snapshot, history: model.history, trafficSummary: trafficSummary, budget: model.budget, temperatureRule: model.temperatureRule, editing: editing, light: light, expanded: expanded, scale: scale, theme: theme, opacity: opacity)
+            tile.update(preference: preference, snapshot: model.snapshot, history: model.history, trafficSummary: trafficSummary, budget: model.budget, temperatureRule: model.temperatureRule, editing: editing, light: light, expanded: expanded, scale: scale, theme: theme, opacity: opacity, artwork: artwork)
             if animated && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
                 NSAnimationContext.runAnimationGroup { context in context.duration = 0.18; context.timingFunction = CAMediaTimingFunction(name: .easeOut); tile.animator().frame = placement.frame }
             } else if tile.frame != placement.frame { tile.frame = placement.frame }
             tile.alphaValue = interaction?.started == true && interaction?.id == placement.id ? 0.18 : 1
         }
         if let ghost, let gesture = interaction, let preference = layoutValue.cards.first(where: { $0.id == gesture.id }) {
-            ghost.update(preference: preference, snapshot: model.snapshot, history: model.history, trafficSummary: trafficSummary, budget: model.budget, temperatureRule: model.temperatureRule, editing: editing, light: light, expanded: expanded, scale: scale, theme: theme, opacity: opacity)
+            ghost.update(preference: preference, snapshot: model.snapshot, history: model.history, trafficSummary: trafficSummary, budget: model.budget, temperatureRule: model.temperatureRule, editing: editing, light: light, expanded: expanded, scale: scale, theme: theme, opacity: opacity, artwork: artwork)
         }
         let height = max(interaction.flatMap { gridPlacements($0.original).map(\.frame.maxY).max() } ?? 0, placements.map(\.frame.maxY).max() ?? 180 * scale)
         if abs(height - lastHeight) > 0.5 {
@@ -136,7 +143,7 @@ struct DeviceDashboardRepresentable: NSViewRepresentable {
             guard hypot(dx,dy) > 4 * scale else { return }
             gesture.started = true; interaction = gesture
             let preview = DeviceDashboardTile(id: gesture.id); preview.isGhost = true
-            if let pref = layoutValue.cards.first(where: { $0.id == gesture.id }) { preview.update(preference: pref, snapshot: model.snapshot, history: model.history, trafficSummary: model.trafficSummary(period: .day, scope: .all), budget: model.budget, temperatureRule: model.temperatureRule, editing: editing, light: light, expanded: expanded, scale: scale, theme: theme, opacity: opacity) }
+            if let pref = layoutValue.cards.first(where: { $0.id == gesture.id }) { preview.update(preference: pref, snapshot: model.snapshot, history: model.history, trafficSummary: model.trafficSummary(period: .day, scope: .all), budget: model.budget, temperatureRule: model.temperatureRule, editing: editing, light: light, expanded: expanded, scale: scale, theme: theme, opacity: opacity, artwork: artwork) }
             preview.frame = gesture.origin; preview.wantsLayer = true
             preview.layer?.shadowColor = NSColor.black.cgColor; preview.layer?.shadowOpacity = 0.35; preview.layer?.shadowRadius = 15; preview.layer?.shadowOffset = CGSize(width: 0, height: -7)
             ghost = preview; addSubview(preview, positioned: .above, relativeTo: nil)
@@ -215,12 +222,16 @@ struct DeviceDashboardRepresentable: NSViewRepresentable {
     }
     func style(_ id: DeviceCardID, anchor: NSView) {
         guard editing, let model else { return }
-        let content = DeviceMeterPopover(model: model, id: id)
         popover?.dismiss()
         let popup = WBContentPopup(anchor: anchor,
-            content: AnyView(content.workbenchThemeEnvironment(theme: theme, opacity: opacity, appearance: light ? .light : .dark)),
-            width: 220, theme: theme, opacity: opacity, light: light)
-        self.popover = popup; popup.present()
+            content: styleContent(model, id: id),
+            width: 220, theme: theme, opacity: opacity, light: light, artwork: artwork)
+        popup.onDismiss = { [weak self] in self?.popover = nil; self?.popoverCard = nil }
+        self.popover = popup; popoverCard = id; popup.present()
+    }
+    private func styleContent(_ model: DeviceStatusModel, id: DeviceCardID) -> AnyView {
+        AnyView(DeviceMeterPopover(model: model, id: id)
+            .workbenchThemeEnvironment(theme: theme, opacity: opacity, appearance: artwork == .system ? (light ? .light : .dark) : artwork))
     }
     func keyboardMove(_ id: DeviceCardID, forward: Bool) {
         guard editing else { return }
@@ -268,20 +279,20 @@ struct DeviceDashboardRepresentable: NSViewRepresentable {
         ButtonCursorPolicy.shared.register(self)
     }
     required init?(coder: NSCoder) { fatalError() }
-    func update(preference: DeviceCardPreference, snapshot: DeviceSnapshot, history: [DeviceHistoryPoint], trafficSummary: DeviceTrafficSummary, budget: DeviceTrafficBudget, temperatureRule: DeviceTemperatureRule = .init(), editing: Bool, light: Bool, expanded: Bool = false, scale: CGFloat = 1, theme: LauncherTheme = .arWorld, opacity: Double = 0.70) {
+    func update(preference: DeviceCardPreference, snapshot: DeviceSnapshot, history: [DeviceHistoryPoint], trafficSummary: DeviceTrafficSummary, budget: DeviceTrafficBudget, temperatureRule: DeviceTemperatureRule = .init(), editing: Bool, light: Bool, expanded: Bool = false, scale: CGFloat = 1, theme: LauncherTheme = .arWorld, opacity: Double = 0.70, artwork: LauncherAppearance = .system) {
         let interactionChanged = self.editing != editing || self.scale != scale
         if interactionChanged { bodyClickOrigin = nil }
         self.editing = editing; self.scale = scale
         setAccessibilityRole(editing ? .group : .button)
         makeContent = { hovered, focused in
             AnyView(DeviceCardContent(card: preference, snapshot: snapshot, history: history, editing: editing, trafficSummary: trafficSummary, budget: budget, temperatureRule: temperatureRule, expanded: expanded, hovered: hovered, keyboardFocused: focused)
-                .environment(\.workbenchTheme, theme).environment(\.workbenchOpacity, opacity).preferredColorScheme(light ? .light : .dark))
+                .workbenchThemeEnvironment(theme: theme, opacity: opacity, appearance: artwork == .system ? (light ? .light : .dark) : artwork))
         }
         renderContent()
         bodyCursor.enabled = !editing && !isGhost
         let appearanceName: NSAppearance.Name = light ? .aqua : .darkAqua
         if appearance?.name != appearanceName { appearance = NSAppearance(named: appearanceName) }
-        let actionPalette = ThemePalette(theme: theme, opacity: opacity, light: light)
+        let actionPalette = ThemePalette(theme: theme, opacity: opacity, light: light, appearance: artwork)
         hideButton.configure(symbol: "xmark", palette: actionPalette, scale: scale)
         hideButton.setAccessibilityLabel("隐藏" + id.title)
         hideButton.setAccessibilityIdentifier("fc.device.card.\(id.rawValue).hide")

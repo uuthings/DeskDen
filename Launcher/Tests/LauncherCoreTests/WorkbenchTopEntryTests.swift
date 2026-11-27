@@ -79,7 +79,7 @@ final class WorkbenchTopEntryTests: XCTestCase {
     func testLegacyGroupsMigrateToIndependentCardsAndHeaderChoices() throws {
         let data = Data(#"{"schemaVersion":1,"enabled":true,"mode":"summary","visibleSections":["agenda","ai"]}"#.utf8)
         let value = try JSONDecoder().decode(WorkbenchTopEntryPreferences.self, from: data)
-        XCTAssertEqual(value.schemaVersion, 3)
+        XCTAssertEqual(value.schemaVersion, 4)
         XCTAssertFalse(value.showDate); XCTAssertFalse(value.showWeather)
         XCTAssertEqual(value.visibleCards, [.todo, .codex, .claude])
         let empty = Data(#"{"schemaVersion":1,"enabled":true,"mode":"summary","visibleSections":[]}"#.utf8)
@@ -90,7 +90,7 @@ final class WorkbenchTopEntryTests: XCTestCase {
         let external = WorkbenchMiniCardID.provider(UUID())
         value.setCard(external, visible: true)
         value.moveCard(.thermal, relativeTo: .network, after: false)
-        value.setCard(.memory, visible: false)
+        value.setCard(.capacity, visible: false)
         value.showDate = false
         let decoded = try JSONDecoder().decode(WorkbenchTopEntryPreferences.self, from: JSONEncoder().encode(value))
         try decoded.validate()
@@ -108,7 +108,7 @@ final class WorkbenchTopEntryTests: XCTestCase {
         try preferences.validate()
         let placements = WorkbenchMiniPacking.pack(preferences.visibleCards)
         XCTAssertEqual(placements.count, 107)
-        XCTAssertEqual(Set(placements.map(\.column)).count, 53)
+        XCTAssertEqual(Set(placements.map(\.column)).count, 54)
         XCTAssertTrue(placements.allSatisfy { $0.row + $0.span <= 6 })
         XCTAssertLessThan(try JSONEncoder().encode(preferences).count, 65_536)
     }
@@ -123,14 +123,16 @@ final class WorkbenchTopEntryTests: XCTestCase {
         let future = Data(#"{"schemaVersion":99,"enabled":true,"mode":"summary"}"#.utf8)
         XCTAssertThrowsError(try JSONDecoder().decode(WorkbenchTopEntryPreferences.self, from: future))
     }
-    func testDefaultPackingIsThreeColumnsWithApprovedCardHeights() {
+    func testDefaultPackingPairsCapacityWithReminderAndAddsCPUInFourthColumn() {
         let packed = WorkbenchMiniPacking.pack(WorkbenchMiniCardID.defaultVisible)
         XCTAssertEqual(packed.filter { $0.column == 0 }.map(\.card), [.network, .thermal])
-        XCTAssertEqual(packed.filter { $0.column == 1 }.map(\.card), [.disk, .memory, .todo])
+        XCTAssertEqual(packed.filter { $0.column == 1 }.map(\.card), [.capacity, .todo])
         XCTAssertEqual(packed.filter { $0.column == 2 }.map(\.card), [.codex, .claude])
         XCTAssertEqual(packed.filter { $0.column == 0 }.map(\.row), [0, 3])
-        XCTAssertEqual(packed.filter { $0.column == 1 }.map(\.row), [0, 2, 4])
+        XCTAssertEqual(packed.filter { $0.column == 1 }.map(\.row), [0, 3])
         XCTAssertEqual(packed.filter { $0.column == 2 }.map(\.row), [0, 3])
+        XCTAssertEqual(packed.filter { $0.column == 3 }.map(\.card), [.cpu])
+        XCTAssertTrue(packed.allSatisfy { $0.span == 3 })
         XCTAssertFalse(packed.map(\.card).contains(.traffic))
     }
     func testAllCardSubsetsPreserveVisualOrderWithoutOverlap() {
@@ -161,7 +163,7 @@ final class WorkbenchTopEntryTests: XCTestCase {
             return try JSONDecoder().decode(WorkbenchTopEntryPreferences.self, from: data)
         }
         let migrated = try decode(order: legacyOrder, visible: legacyOrder)
-        XCTAssertEqual(migrated.schemaVersion, 3)
+        XCTAssertEqual(migrated.schemaVersion, 4)
         XCTAssertEqual(migrated.cardOrder, WorkbenchMiniCardID.builtIn)
         XCTAssertEqual(migrated.visibleCards, WorkbenchMiniCardID.defaultVisible)
         XCTAssertTrue(migrated.usesDefaultLayout)
@@ -169,8 +171,10 @@ final class WorkbenchTopEntryTests: XCTestCase {
         XCTAssertFalse(migrated.showDate); XCTAssertTrue(migrated.showWeather); XCTAssertTrue(migrated.showSeconds)
         let reversed = Array(legacyOrder.reversed())
         let custom = try decode(order: reversed, visible: legacyOrder.filter { $0 != "memory" })
-        XCTAssertEqual(custom.cardOrder.map(\.rawValue), reversed)
-        XCTAssertFalse(custom.visibleCards.contains(.memory)); XCTAssertFalse(custom.usesDefaultLayout)
+        XCTAssertEqual(custom.cardOrder.map(\.rawValue), ["thermal", "network", "todo", "capacity", "traffic", "claude", "codex", "cpu"])
+        XCTAssertTrue(custom.visibleCards.contains(.capacity))
+        XCTAssertFalse(custom.visibleCards.contains(.cpu))
+        XCTAssertFalse(custom.usesDefaultLayout)
     }
     func testDefaultSourcesFillFourthColumnAndCustomLayoutStopsAutoAdding() throws {
         let provider = WorkbenchMiniCardID.provider(UUID()), balance = WorkbenchMiniCardID.apiBalance(UUID())
@@ -179,7 +183,8 @@ final class WorkbenchTopEntryTests: XCTestCase {
         let active = value.activeCards(available: available)
         XCTAssertEqual(active, WorkbenchMiniCardID.defaultVisible + [provider, balance])
         let packed = WorkbenchMiniPacking.pack(active)
-        XCTAssertEqual(packed.filter { $0.column == 3 }.map(\.card), [provider, balance])
+        XCTAssertEqual(packed.filter { $0.column == 3 }.map(\.card), [.cpu, provider])
+        XCTAssertEqual(packed.filter { $0.column == 4 }.map(\.card), [balance])
         XCTAssertEqual(packed.filter { $0.column == 3 }.map(\.span), [3, 3])
         value.materializeLayout(available: available)
         value.setCard(.codex, visible: false)
@@ -190,6 +195,37 @@ final class WorkbenchTopEntryTests: XCTestCase {
         XCTAssertFalse(value.activeCards(available: available + [later]).contains(later))
         XCTAssertEqual(try JSONDecoder().decode(WorkbenchTopEntryPreferences.self, from: JSONEncoder().encode(value)), value)
     }
+    func testVersionThreeLayoutRetainsOrderAndIPRoyalRequiresFreshExplicitSelection() throws {
+        let restricted = WorkbenchMiniCardID.provider(UUID())
+        let other = WorkbenchMiniCardID.provider(UUID())
+        let old = ["network", other.rawValue, "memory", "todo", restricted.rawValue, "disk", "thermal", "codex", "claude", "traffic"]
+        let available = WorkbenchMiniCardID.builtIn + [restricted, other]
+        let restrictedCards: Set<WorkbenchMiniCardID> = [restricted]
+        func legacy(_ visible: [String], defaults: Bool = false) throws -> WorkbenchTopEntryPreferences {
+            let payload: [String: Any] = ["schemaVersion": 3, "enabled": true, "mode": "summary", "cardOrder": old,
+                                          "visibleCards": visible, "usesDefaultLayout": defaults, "showDate": true, "showWeather": false]
+            return try JSONDecoder().decode(WorkbenchTopEntryPreferences.self, from: JSONSerialization.data(withJSONObject: payload))
+        }
+        let migratedDefault = try legacy(old, defaults: true)
+        XCTAssertEqual(migratedDefault.activeCards(available: available, requiringOptIn: restrictedCards),
+                       WorkbenchMiniCardID.defaultVisible + [other])
+        let hidden = try legacy([])
+        XCTAssertTrue(hidden.activeCards(available: available, requiringOptIn: restrictedCards).isEmpty)
+        XCTAssertFalse(try legacy(["network"]).visibleCards.contains(.capacity))
+        var value = try legacy(["network", "disk", "todo", other.rawValue, restricted.rawValue])
+        XCTAssertEqual(value.activeCards(available: available, requiringOptIn: restrictedCards), [.network, other, .capacity, .todo])
+        value.materializeLayout(available: available, requiringOptIn: restrictedCards)
+        value.setCard(restricted, visible: true, requiresOptIn: true)
+        try value.validate()
+        let stored = try JSONDecoder().decode(WorkbenchTopEntryPreferences.self, from: JSONEncoder().encode(value))
+        XCTAssertEqual(stored, value)
+        XCTAssertEqual(stored.activeCards(available: available, requiringOptIn: restrictedCards), [.network, other, .capacity, .todo, restricted])
+        value.setCard(restricted, visible: false, requiresOptIn: true)
+        XCTAssertTrue(value.optedInProviders.isEmpty)
+        XCTAssertFalse(value.activeCards(available: available, requiringOptIn: restrictedCards).contains(restricted))
+        XCTAssertFalse(WorkbenchTopEntryPreferences().activeCards(available: available, requiringOptIn: restrictedCards).contains(restricted))
+        XCTAssertThrowsError(try legacy(["disk", "disk"]))
+    }
     func testMaterializingFullLayoutReclaimsOnlyUnavailableHistoricalSources() throws {
         let oldSources = (0..<(WorkbenchMiniCardID.maximumLayoutCount - WorkbenchMiniCardID.builtIn.count))
             .map { _ in WorkbenchMiniCardID.provider(UUID()) }
@@ -199,15 +235,15 @@ final class WorkbenchTopEntryTests: XCTestCase {
         let available = WorkbenchMiniCardID.builtIn + [retained, newProvider, newBalance]
         var full = WorkbenchTopEntryPreferences()
         full.cardOrder += oldSources
-        full.visibleCards = WorkbenchMiniCardID.defaultVisible.filter { $0 != .memory } + oldSources
+        full.visibleCards = WorkbenchMiniCardID.defaultVisible.filter { $0 != .capacity } + oldSources
         try full.validate()
         XCTAssertEqual(full.cardOrder.count, WorkbenchMiniCardID.maximumLayoutCount)
 
         full.materializeLayout(available: available)
 
         XCTAssertEqual(full.cardOrder, WorkbenchMiniCardID.builtIn + [retained, newProvider, newBalance])
-        XCTAssertEqual(full.activeCards(available: available), WorkbenchMiniCardID.defaultVisible.filter { $0 != .memory } + [retained, newProvider, newBalance])
-        XCTAssertFalse(full.visibleCards.contains(.memory), "Capacity recovery must preserve existing hidden choices.")
+        XCTAssertEqual(full.activeCards(available: available), WorkbenchMiniCardID.defaultVisible.filter { $0 != .capacity } + [retained, newProvider, newBalance])
+        XCTAssertFalse(full.visibleCards.contains(.capacity), "Capacity recovery must preserve existing hidden choices.")
         XCTAssertTrue(Set(full.visibleCards).isSubset(of: Set(full.cardOrder)))
         XCTAssertLessThanOrEqual(full.cardOrder.count, WorkbenchMiniCardID.maximumLayoutCount)
         try full.validate()

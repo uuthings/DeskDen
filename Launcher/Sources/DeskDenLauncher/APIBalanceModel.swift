@@ -18,7 +18,7 @@ import LauncherCore
     private var tasks: [UUID: Task<Void, Never>] = [:]
     private var generations: [UUID: UUID] = [:]
     private var cleanupTasks: [UUID: Task<Void, Never>] = [:]
-    private var saving = Set<UUID>()
+    @Published private(set) var saving = Set<UUID>()
     private var timer: Task<Void, Never>?
     private var preparingForQuit = false
     private var protectedStorage = false
@@ -48,6 +48,21 @@ import LauncherCore
     deinit { timer?.cancel(); for task in tasks.values { task.cancel() } }
     func state(for id: UUID) -> APIBalanceSourceState { states[id] ?? .init() }
 
+    @discardableResult func setEnabled(_ enabled: Bool, id: UUID) -> Bool {
+        guard !protectedStorage, !preparingForQuit else { errorMessage = storageError ?? APIBalanceFailure.storage.localizedDescription; return false }
+        guard !saving.contains(id) else { errorMessage = APIBalanceFailure.busy.localizedDescription; return false }
+        guard let index = document.sources.firstIndex(where: { $0.id == id }) else { return false }
+        guard document.sources[index].enabled != enabled else { return true }
+        var next = document
+        next.sources[index].enabled = enabled
+        do {
+            try persist(next)
+            if !enabled { cancel(id) }
+            errorMessage = nil
+            return true
+        } catch { errorMessage = error.localizedDescription; return false }
+    }
+
     @discardableResult func validateAndSave(name: String, key: String, editingID: UUID? = nil) async throws -> APIBalanceConfiguration {
         guard !protectedStorage, !preparingForQuit else { throw APIBalanceFailure.storage }
         let previous = editingID.flatMap { id in sources.first { $0.id == id } }
@@ -61,6 +76,11 @@ import LauncherCore
         candidate.name = cleanName
         try candidate.validate()
         let supplied = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !candidate.enabled && !supplied.isEmpty {
+            let message = "请先启用该来源，再验证新的 API Key。"
+            errorMessage = message
+            throw NSError(domain: "DeskDen.APIBalance", code: 1, userInfo: [NSLocalizedDescriptionKey: message])
+        }
         var newCredential: UUID?
         do {
             var state = state(for: id)
@@ -74,7 +94,7 @@ import LauncherCore
                 candidate.credentialID = credential
                 state = .init(snapshot: reading, lastAttempt: now())
             } else {
-                guard let previous, previous.credentialID != nil else { throw APIBalanceFailure.invalidConfiguration }
+                guard let previous else { throw APIBalanceFailure.invalidConfiguration }
                 candidate.credentialID = previous.credentialID
             }
             var next = document
@@ -92,15 +112,16 @@ import LauncherCore
     }
     func refresh(id: UUID) async {
         guard !protectedStorage, !preparingForQuit, !refreshing.contains(id), !saving.contains(id),
-              let source = sources.first(where: { $0.id == id }), source.credentialID != nil else { return }
+              let source = sources.first(where: { $0.id == id }), source.enabled, source.credentialID != nil else { return }
         let previous = state(for: id)
         if let retry = previous.rateLimitUntil, retry > now() { errorMessage = APIBalanceFailure.rateLimited(retry.timeIntervalSince(now())).localizedDescription; return }
         let generation = UUID(); generations[id] = generation; refreshing.insert(id)
         let work = Task { [weak self] in
-            guard let self else { return }
+            guard let self, !Task.isCancelled, self.generations[id] == generation else { return }
             defer { if self.generations[id] == generation { self.refreshing.remove(id); self.tasks[id] = nil } }
             do {
                 guard let credentialID = source.credentialID, let secret = try await self.credentials.read(id: credentialID) else { throw APIBalanceFailure.authentication }
+                try Task.checkCancellation()
                 let snapshot = try await self.client.fetch(configuration: source, secret: secret)
                 try self.validate(snapshot, id: id)
                 guard !Task.isCancelled, self.generations[id] == generation,

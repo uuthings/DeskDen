@@ -61,6 +61,9 @@ import LauncherCore
             check(awaiting.windows.isEmpty && awaiting.stateText == "等待同步" && awaiting.emptyMessage == "取得真实额度后自动显示", "a connected source without its first observation has an explicit synchronization state")
             let off=WorkbenchMiniAIData(summary:.init(provider:.claude,state:.disconnected,snapshot:nil,detail:"自动读取已关闭"),provider:.claude,now:now,enabled:false)
             check(off.windows.isEmpty && off.stateText == "已关闭" && off.emptyMessage == "自动读取已关闭", "an off source states that automatic reading is off instead of not connected")
+            let pausedAI = WorkbenchMiniAIData(summary: .init(provider: .codex, state: .disconnected, snapshot: reversed, detail: "已暂停"), provider: .codex, now: now, enabled: false)
+            check(pausedAI.stateText == "已关闭" && pausedAI.isStale && pausedAI.windows == ai.windows,
+                  "a paused subscription keeps the last quota visible and labels it as stopped")
             let disconnectedAI=WorkbenchMiniAIData(summary:.init(provider:.claude,state:.disconnected,snapshot:nil,detail:"尚未连接"),provider:.claude,now:now)
             check(disconnectedAI.windows.isEmpty && disconnectedAI.stateText == "未连接", "an unconnected quota source is distinct from waiting for its first observation")
             let error=WorkbenchMiniAIData(summary:.init(provider:.codex,state:.error,snapshot:reversed,detail:"夹具失败"),provider:.codex,now:now)
@@ -78,8 +81,10 @@ import LauncherCore
                   "system thermal pressure is reported separately from unavailable temperature sensors")
             let unavailable = WorkbenchMiniDeviceData(snapshot: snapshot, openedAt: now, now: now)
             check(unavailable.memory == "—" && unavailable.disk == "—" && unavailable.download == "—" && unavailable.periodTraffic == "—" && unavailable.memoryFraction == nil, "missing device readings never become zero usage")
+            check(unavailable.cpu == "—" && unavailable.cpuFraction == nil, "missing CPU use remains unavailable")
             snapshot.performanceSampledAt = now
             snapshot.sampledAt = now
+            snapshot.cpuPercent = 25; snapshot.cpuUserPercent = 25; snapshot.cpuSystemPercent = 0
             snapshot.cpuTemperature = 50; snapshot.gpuTemperature = 40; snapshot.fanRPM = [0, nil]
             snapshot.memory = .init(total: 16_000, used: 8_000, available: 8_000, application: 5_000, wired: 2_000, compressed: 1_000, cached: 0, swapUsed: nil, pageIns: 0, pageOuts: 0, pressure: .normal)
             snapshot.disk = .init(name: "Fixture", fileSystem: "APFS", total: 1_000_000_000_000, used: 700_000_000_000, available: 300_000_000_000, readBytesPerSecond: nil, writeBytesPerSecond: nil)
@@ -87,6 +92,8 @@ import LauncherCore
             snapshot.allNetwork.downloadBytesPerSecond = 0; snapshot.allNetwork.uploadBytesPerSecond = 0
             snapshot.allNetwork.todayCoverageSeconds = 10
             let live = WorkbenchMiniDeviceData(snapshot: snapshot, openedAt: now, unit: .fahrenheit, now: now)
+            check(live.cpu == DeviceFormat.percent(25) && live.cpuUser == DeviceFormat.percent(25) && live.cpuSystem == DeviceFormat.percent(0) && live.cpuFraction == 0.25,
+                  "CPU total, user and system share the device observation including genuine zero")
             check(live.memoryFraction == 0.5 && live.memoryPressureState == .normal && live.diskFraction == 0.7 && live.disk.contains("1.0 TB"), "device fractions and decimal storage use the actual capacity snapshot")
             check(live.temperature == "122°F" && live.gpuTemperature == "104°F" && live.leftFan == "0 RPM" && live.rightFan == "—", "sensor units and genuine zero RPM remain distinct from unavailable readings")
             check(live.download == DeviceFormat.rate(0) && live.todayTraffic == DeviceFormat.storage(0), "Mini uses all-interface rates even when the workbench selects a different interface; covered zero remains valid")
@@ -101,8 +108,8 @@ import LauncherCore
             check(independent.memory == "—" && independent.disk == live.disk && independent.temperature == "50°C" && independent.download == live.download,
                   "fresh thermal/network observations and a still-valid disk capacity do not depend on the expired performance group")
             let oldRate=WorkbenchMiniDeviceData(snapshot:snapshot,openedAt:now.addingTimeInterval(11),now:now.addingTimeInterval(11))
-            check(oldRate.download == "—" && oldRate.upload == "—" && oldRate.memory == live.memory && oldRate.temperature == "50°C",
-                  "real-time network rates expire sooner than memory and thermal observations")
+            check(oldRate.download == "—" && oldRate.upload == "—" && oldRate.cpu == "—" && oldRate.cpuFraction == nil && oldRate.memory == live.memory && oldRate.temperature == "50°C",
+                  "real-time CPU and network rates expire sooner than memory and thermal observations")
             var future=snapshot
             future.sampledAt=now.addingTimeInterval(5);future.performanceSampledAt=now.addingTimeInterval(5);future.thermalSampledAt=now.addingTimeInterval(5)
             let futureRead=WorkbenchMiniDeviceData(snapshot:future,openedAt:now,now:now)

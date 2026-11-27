@@ -102,7 +102,7 @@ struct WorkbenchHomeCalendar: View {
                     if let badge = civil.badge {
                         // Holiday marks keep fixed meanings: rest is green, a
                         // working weekend is red, in both appearances.
-                        let tone = badge == "班" ? Color(red: 0.65, green: 0.32, blue: 0.15) : HomeFluidPalette.light.accent
+                        let tone = civil.color(ThemePalette(light: true))
                         Text(badge).font(.system(size: 8, weight: .medium)).foregroundStyle(tone)
                             .frame(width: 11, height: 11)
                             .background(Color.white.opacity(0.92), in: RoundedRectangle(cornerRadius: 3))
@@ -185,6 +185,7 @@ struct WorkbenchHomeCalendar: View {
 }
 
 struct WorkbenchHomeReminders: View {
+    @Environment(\.workbenchPalette) private var palette
     @ObservedObject var model: CalendarModel
     @ObservedObject var context: WorkbenchContextModel
     var navigate: (WorkbenchRoute) -> Void
@@ -206,11 +207,11 @@ struct WorkbenchHomeReminders: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 7) {
-                Image(systemName: "checklist").font(.system(size: 16, weight: .light)).foregroundStyle(HomeFluidPalette.secondary)
+                Image(systemName: "checklist").font(.system(size: 16, weight: .light)).foregroundStyle(palette.secondary)
                 Text("待办事项").font(.system(size: 13, weight: .medium))
-                Text("\(reminderCount)").font(.system(size: 11, weight: .medium)).foregroundStyle(HomeFluidPalette.green)
+                Text("\(reminderCount)").font(.system(size: 11, weight: .medium)).foregroundStyle(palette.accent)
                     .padding(.horizontal, 6).frame(height: 21)
-                    .background(HomeFluidPalette.green.opacity(0.08), in: RoundedRectangle(cornerRadius: 5))
+                    .background(palette.accent.opacity(0.08), in: RoundedRectangle(cornerRadius: 5))
                     .help("全部未完成待办，包含逾期与无期限；近期日程另以日历图标显示。")
                 Spacer(minLength: 4)
                 Button { model.selectDay(Date()); model.openNewReminder() } label: { Image(systemName: "plus") }
@@ -221,13 +222,13 @@ struct WorkbenchHomeReminders: View {
             if entries.isEmpty {
                 VStack(spacing: 8) {
                     Text(model.isLoading ? "正在读取待办…" : "暂时没有待办")
-                        .font(.system(size: 12)).foregroundStyle(HomeFluidPalette.secondary)
+                        .font(.system(size: 12)).foregroundStyle(palette.secondary)
                     if model.needsSystemConnection {
                         Button("连接系统日历与提醒") { model.openSources(); navigate(.calendar) }
                             .font(.system(size: 11)).buttonStyle(WBQuietButtonStyle())
                     } else {
                         Text("想到什么，随手记下来。")
-                            .font(.system(size: 11)).foregroundStyle(HomeFluidPalette.muted)
+                            .font(.system(size: 11)).foregroundStyle(palette.muted)
                     }
                 }.frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
@@ -237,12 +238,12 @@ struct WorkbenchHomeReminders: View {
                     }
                 }.frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            Rectangle().fill(HomeFluidPalette.ink.opacity(0.09)).frame(height: 1).padding(.top, 10).padding(.bottom, 9)
+            Rectangle().fill(palette.text.opacity(0.09)).frame(height: 1).padding(.top, 10).padding(.bottom, 9)
             footer.frame(height: 20)
         }
         .accessibilityElement(children: .contain).accessibilityIdentifier("fc.home.reminders.content")
         .padding(14).frame(maxWidth: .infinity).frame(height: 232)
-        .foregroundStyle(HomeFluidPalette.ink).background(WorkbenchHomeSurface())
+        .foregroundStyle(palette.text).background(WorkbenchHomeSurface())
         .accessibilityElement(children: .contain).accessibilityIdentifier("fc.home.reminders")
     }
 
@@ -260,16 +261,17 @@ struct WorkbenchHomeReminders: View {
                 Button("查看日历") { navigate(.calendar) }.buttonStyle(WBQuietButtonStyle())
                     .accessibilityIdentifier("fc.home.reminders.openCalendar")
             }
-        }.font(.system(size: 11)).foregroundStyle(HomeFluidPalette.muted)
+        }.font(.system(size: 11)).foregroundStyle(palette.muted)
     }
 }
 
 private struct HomeCalendarEntryRow: View {
+    @Environment(\.workbenchPalette) private var palette
     let entry: CalendarAgendaEntry
     @ObservedObject var model: CalendarModel
     @ObservedObject var context: WorkbenchContextModel
     var beforeOpen: () -> Void = {}
-    private var color: Color { HomeCalendarContent.color(entry) }
+    private var color: Color { HomeCalendarContent.color(entry, palette: palette) }
 
     var body: some View {
         HStack(alignment: .center, spacing: 10) {
@@ -300,9 +302,9 @@ private struct HomeCalendarEntryRow: View {
             } label: {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(entry.title).font(.system(size: 12)).strikethrough(entry.isCompleted).lineLimit(1)
-                        .foregroundStyle(entry.isCompleted ? HomeFluidPalette.muted : HomeFluidPalette.ink)
+                        .foregroundStyle(entry.isCompleted ? palette.muted : palette.text)
                     Text(HomeCalendarContent.subtitle(entry, context: context)).font(.system(size: 11))
-                        .foregroundStyle(HomeFluidPalette.secondary).lineLimit(1)
+                        .foregroundStyle(palette.secondary).lineLimit(1)
                 }.frame(maxWidth: .infinity, alignment: .leading).frame(height: 40, alignment: .center)
                     .contentShape(Rectangle())
             }
@@ -319,7 +321,7 @@ private struct HomeCalendarAgendaRow: View {
     @ObservedObject var model: CalendarModel
     @ObservedObject var context: WorkbenchContextModel
     @Environment(\.workbenchPalette) private var palette
-    private var color: Color { HomeCalendarContent.color(entry) }
+    private var color: Color { HomeCalendarContent.color(entry, palette: palette) }
 
     var body: some View {
         HStack(spacing: 10) {
@@ -393,10 +395,10 @@ private enum HomeCalendarContent {
 
     // Calendar/Reminder models do not currently carry EventKit colors. These
     // colors describe source type, never a guessed source name or custom color.
-    static func color(_ entry: CalendarAgendaEntry) -> Color {
+    static func color(_ entry: CalendarAgendaEntry, palette: ThemePalette) -> Color {
         switch entry {
         case .event: Color(red: 0.20, green: 0.52, blue: 0.69)
-        case .reminder(let item): item.origin == .local ? Color(red: 0.70, green: 0.51, blue: 0.25) : HomeFluidPalette.green
+        case .reminder(let item): item.origin == .local ? Color(red: 0.70, green: 0.51, blue: 0.25) : palette.accent
         }
     }
 

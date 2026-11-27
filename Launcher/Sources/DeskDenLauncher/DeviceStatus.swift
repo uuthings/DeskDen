@@ -149,7 +149,13 @@ final class DeviceStatusModel: ObservableObject {
     @Published private(set) var lastError: String?
     @Published private(set) var budget = DeviceTrafficBudget()
     @Published private(set) var temperatureRule = DeviceTemperatureRule()
-    @Published var showingNetworkHistory = false
+    @Published var showingNetworkHistory = false {
+        didSet {
+            if !showingNetworkHistory { networkHistoryParents.removeAll(); networkHistoryPage = .init() }
+        }
+    }
+    @Published var networkHistoryPage = NetworkHistoryPageState()
+    var networkHistoryParents: [NetworkHistoryPageState] = []
     @Published private(set) var trafficSummary = DeviceTrafficLedger().summary(period: .month, scope: .all, at: Date())
     /// Refresh signal only: the fixed physical-network ledger is not a provider's billed usage.
     @Published private(set) var physicalTrafficCounter: ProviderPhysicalTrafficCounter?
@@ -410,11 +416,8 @@ final class DeviceStatusModel: ObservableObject {
     func trafficSummary(period: DeviceBudgetPeriod, scope: DeviceTrafficScope) -> DeviceTrafficSummary {
         trafficLedger.summary(period: period, scope: scope, at: snapshot.sampledAt ?? Date())
     }
-    func trafficHistory(scope: DeviceTrafficScope, granularity: DeviceTrafficHistoryGranularity) -> [DeviceTrafficRollup] {
-        trafficLedger.history(scope: scope, granularity: granularity, at: trafficSummary.measuredAt)
-    }
-    func retainedTraffic(scope: DeviceTrafficScope) -> (total: DeviceNetworkDay, olderHistoryExpired: Bool) {
-        (trafficLedger.retainedTotal(scope: scope), trafficLedger.scopes[scope]?.olderHistoryExpired == true)
+    func networkTrafficHistory(scope: DeviceTrafficScope, period: NetworkTrafficPeriod, within range: DateInterval?, includesMonthlyArchives: Bool) -> NetworkTrafficHistoryWindow {
+        trafficLedger.historyWindow(scope: scope, period: period, within: range, includesMonthlyArchives: includesMonthlyArchives, at: trafficSummary.measuredAt)
     }
     func trafficPreview(_ rule: DeviceTrafficBudget) -> DeviceTrafficSummary {
         trafficLedger.summary(budget: rule, at: snapshot.sampledAt ?? Date())

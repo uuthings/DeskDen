@@ -123,10 +123,10 @@ extension WorkbenchMiniAIData {
         self.provider=provider;title=provider.title
         let summary=summary?.provider == provider ? summary:nil
         let snapshot=summary?.snapshot
-        isStale=summary?.state == .stale || summary?.state == .error || snapshot?.isStale(at:now) == true
+        isStale = !enabled || summary?.state == .stale || summary?.state == .error || snapshot?.isStale(at:now) == true
         // The real reason, said once: the heading names the state, the body
         // explains it (现行规范 9.4 M2, U2).
-        if !enabled, snapshot == nil {stateText="已关闭"; emptyMessage="自动读取已关闭"; emptyHint="开启读取后显示额度"}
+        if !enabled {stateText="已关闭"; emptyMessage="自动读取已关闭"; emptyHint="开启读取后显示额度"}
         else if summary?.state == .error {stateText="读取失败"}
         else if snapshot == nil {
             switch summary?.state {
@@ -148,9 +148,10 @@ extension WorkbenchMiniAIData {
         if rows.count == 1 {
             availabilityNote = rows[0].durationMinutes == 10_080 ? "5 小时窗口：来源未提供" : "其他周期：来源未提供"
         }
-        if summary?.state == .error, snapshot == nil { emptyMessage = "暂未取得有效额度" }
+        if enabled, summary?.state == .error, snapshot == nil { emptyMessage = "暂未取得有效额度" }
         var lines=[summary?.detail ?? "正在读取已配置的本机额度来源。"]
-        if summary?.state == .error, snapshot != nil {lines.append("保留上次有效读数，等待来源恢复；不代表当前已用比例。")}
+        if !enabled, snapshot != nil {lines.append("已暂停自动读取，显示上次有效额度。")}
+        else if summary?.state == .error, snapshot != nil {lines.append("保留上次有效读数，等待来源恢复；不代表当前已用比例。")}
         else if isStale, snapshot != nil {lines.append("上次读数已过期，等待来源更新；不代表当前已用比例。")}
         if let availabilityNote {lines.append(availabilityNote + "；不能据此判断是否存在限制。")}
         if let snapshot {
@@ -183,6 +184,10 @@ struct WorkbenchMiniNetworkPoint: Identifiable {
 struct WorkbenchMiniDeviceData {
     static let networkWindowDuration: TimeInterval = 60
     var cpu = "—"
+    var cpuUser = "—"
+    var cpuSystem = "—"
+    var cpuFraction: Double?
+    var cpuStatus = "建立采样"
     var memory = "—"
     var temperature = "—"
     var download = "—"
@@ -243,7 +248,7 @@ extension WorkbenchMiniDeviceData {
          unit: WeatherTemperatureUnit = .celsius, now: Date = Date()) {
         let memorySampledAt = snapshot.memorySampledAt ?? snapshot.performanceSampledAt
         let memoryFresh = Self.sampleIsCurrent(memorySampledAt, now: now, maximumAge: 90)
-        let cpuFresh = Self.sampleIsCurrent(snapshot.sampledAt ?? snapshot.performanceSampledAt, now: now, maximumAge: 90)
+        let cpuFresh = Self.sampleIsCurrent(snapshot.sampledAt, now: now, maximumAge: 10)
         let diskFresh = Self.sampleIsCurrent(snapshot.performanceSampledAt, now: now, maximumAge: 300)
         let thermalFresh = Self.sampleIsCurrent(snapshot.thermalSampledAt, now: now, maximumAge: 90)
         let networkFresh = Self.sampleIsCurrent(snapshot.sampledAt, now: now, maximumAge: 10)
@@ -256,7 +261,17 @@ extension WorkbenchMiniDeviceData {
         if memoryFresh && snapshot.memory == nil { memoryStatus = "读数不可用" }
         if diskFresh && snapshot.disk == nil { diskStatus = "读数不可用" }
         thermalUpdating = thermalFresh && snapshot.thermalSampledAt.map { $0 < openedAt } == true
-        cpu = DeviceFormat.percent(cpuFresh ? snapshot.cpuPercent : nil)
+        cpuStatus = status(cpuFresh, snapshot.sampledAt)
+        if cpuFresh {
+            cpu = DeviceFormat.percent(snapshot.cpuPercent)
+            cpuUser = DeviceFormat.percent(snapshot.cpuUserPercent)
+            cpuSystem = DeviceFormat.percent(snapshot.cpuSystemPercent)
+            if let usage = snapshot.cpuPercent, usage.isFinite, (0...100).contains(usage) {
+                cpuFraction = usage / 100
+            } else {
+                cpuStatus = "建立采样"
+            }
+        }
         if memoryFresh, let memory = snapshot.memory {
             self.memory = DeviceFormat.capacity(memory.used) + " / " + DeviceFormat.capacity(memory.total)
             memoryFraction = memory.total > 0 ? Double(memory.used) / Double(memory.total) : nil

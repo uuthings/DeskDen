@@ -3,11 +3,12 @@ import LauncherCore
 
 /// Drives the production polling path with an isolated pointer provider.
 /// No system input is generated and account providers remain disabled. The
-/// focused activation check waits for real CUA input on its own process's Mini.
+/// activation check accepts pointer input on its own process's Mini.
 @MainActor enum WorkbenchTopEntryChecks {
     /// Exercises the actual Mini mouse gesture and ordinary-window handoff.
     /// Unlike AX performPress, a real mouse click passes through the SwiftUI
-    /// gesture hierarchy. Each READY step requires a single CUA pointer click.
+    /// gesture hierarchy. By default each READY step needs a physical click.
+    /// --window-events posts mouse down/up to the same isolated NSWindow.
     static func runMiniActivation() async -> (count: Int, failures: Int) {
         var count = 0, failures = 0
         func check(_ condition: Bool, _ message: String) {
@@ -88,8 +89,8 @@ import LauncherCore
             }
             func routeMatches(_ card: WorkbenchMiniCardID) -> Bool {
                 switch card {
-                case .disk: return model.route == .cleaning && model.cleaning.screen == .start
-                case .memory: return model.route == .device && model.deviceDetail == .memory && model.requestedReadingReturnTitle == "返回设备状态"
+                case .capacity: return model.route == .device && model.deviceDetail == nil
+                case .cpu: return model.route == .device && model.deviceDetail == .cpu && model.requestedReadingReturnTitle == "返回设备状态"
                 case .thermal: return model.route == .device && model.deviceDetail == .thermal && model.requestedReadingReturnTitle == "返回设备状态"
                 case .network, .traffic: return model.route == .network
                 case .todo: return model.route == .calendar
@@ -114,23 +115,23 @@ import LauncherCore
                       "\(card.rawValue): the first click reveals and fronts the same ordinary window")
                 check(routeMatches(card), "\(card.rawValue): the first click preserves its requested detail and logical parent")
             }
-            if let mini = await reveal(.disk), let host = mini.contentView {
+            if let mini = await reveal(.capacity), let host = mini.contentView {
                 check(press("mini-configure", in: host), "Mini can enter its real layout editor")
                 await settle()
-                let editingClick = await waitForPointerClick("mini-card-disk", in: host, window: mini,
-                    step: "editing-disk", deadline: interactionDeadline)
+                let editingClick = await waitForPointerClick("mini-card-capacity", in: host, window: mini,
+                    step: "editing-capacity", deadline: interactionDeadline)
                 check(editingClick, "an editing card receives one real pointer click")
                 guard editingClick else { return (count, failures) }
                 await settle()
                 check(!ordinary.isVisible && controller.isQuickSummaryVisible, "editing focuses a card without opening the main window")
                 check(press("mini-cancel", in: host), "cancel exits the Mini draft")
                 await settle()
-                let resumedClick = await waitForPointerClick("mini-card-disk", in: host, window: mini,
-                    step: "cancelled-editing-disk", deadline: interactionDeadline)
+                let resumedClick = await waitForPointerClick("mini-card-capacity", in: host, window: mini,
+                    step: "cancelled-editing-capacity", deadline: interactionDeadline)
                 check(resumedClick, "a card receives one real click immediately after cancelling editing")
                 guard resumedClick else { return (count, failures) }
                 await waitUntil { ordinary.isVisible && ordinary.isKeyWindow }
-                check(ordinary.isVisible && ordinary.isKeyWindow && routeMatches(.disk), "cancelled editing restores normal card navigation without remounting")
+                check(ordinary.isVisible && ordinary.isKeyWindow && routeMatches(.capacity), "cancelled editing restores normal card navigation without remounting")
             } else { check(false, "Mini editor activation fixture is mounted") }
             check(system.permissionRequests == 0 && system.reads == 0 && notifications.permissionRequests == 0 && !model.device.isSampling,
                   "Mini activation checks use no real account, calendar or sensor services")
@@ -168,15 +169,20 @@ import LauncherCore
             return event
         }) else { return false }
         defer { NSEvent.removeMonitor(monitor) }
-        FileHandle.standardOutput.write(Data("READY Mini \(step): click \(identifier) once; ownWindow=\(window.windowNumber) screenFrame=\(frame)\n".utf8))
-        let stepDeadline = min(deadline, Date().addingTimeInterval(300))
+        let windowEvents = CommandLine.arguments.contains("--window-events")
+        if windowEvents {
+            guard NativeUIFixtureWindow.click(atScreenPoint: CGPoint(x: frame.midX, y: frame.midY), in: window) else { return false }
+        } else {
+            FileHandle.standardOutput.write(Data("READY Mini \(step): click \(identifier) once; ownWindow=\(window.windowNumber) screenFrame=\(frame)\n".utf8))
+        }
+        let stepDeadline = min(deadline, Date().addingTimeInterval(windowEvents ? 2 : 300))
         while observation.downs == 0, Date() < stepDeadline, !Task.isCancelled {
             try? await Task.sleep(for: .milliseconds(50))
         }
-        // Let the physical release and SwiftUI action finish. This observer
-        // never consumes or injects an event, and accepts only this card's hit area.
+        // Let mouse-up and the SwiftUI button action finish. The observer
+        // accepts only mouse downs inside this card in the fixture window.
         if observation.downs > 0 { await settle() }
-        FileHandle.standardOutput.write(Data("DETAIL Mini \(step): observed real pointer downs=\(observation.downs)\n".utf8))
+        FileHandle.standardOutput.write(Data("DETAIL Mini \(step): observed pointer downs=\(observation.downs)\n".utf8))
         return observation.downs == 1
     }
 
@@ -433,8 +439,8 @@ import LauncherCore
                   && (controller.islandContentTopInset ?? -1) >= screen.safeAreaInsets.top,
                   "direct mini information has the intended width and reserves the physical camera area")
             check(miniSize.height == max(44, screen.safeAreaInsets.top + 12) + 236 + 12
-                  && (screen.frame.width < 780 || miniSize.width == 748),
-                  "the default seven-card Mini uses three fixed-width columns and the modular safe-area height")
+                  && miniSize.width == min(978, max(288, screen.frame.width - 32)),
+                  "the default seven-card Mini fits four fixed-width columns within its screen and preserves the safe area")
             if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
                 try? await Task.sleep(for: .milliseconds(80))
                 let intermediate = controller.islandPresentationFrame
@@ -458,7 +464,7 @@ import LauncherCore
             _ = owner.setGlobalGlassOpacity(0.82)
             model.changeAppearance(.light)
             controller.refreshAppearance(); model.syncAppearance()
-            check(controller.islandMaterialOpacity == 0.82 && controller.islandUsesLightAppearance == true
+            check(controller.islandMaterialOpacity == 0.87 && controller.islandUsesLightAppearance == true
                   && owner.configuration.settings.workbenchAppearance == .light
                   && controller.islandTargetFrame == expandedTarget
                   && controller.islandPresentationFrame.map { frame in
@@ -466,7 +472,7 @@ import LauncherCore
                           && abs(frame.height - (expandedTarget?.height ?? -100)) <= 1
                           && abs(frame.maxY - screen.frame.maxY) <= 1
                   } == true,
-                  "mini material follows the shared opacity and appearance while retaining its geometry")
+                  "Mini applies the light material opacity and preserves its geometry")
             model.changeAppearance(initialAppearance)
             _ = owner.setGlobalGlassOpacity(initialOpacity)
             controller.refreshAppearance(); model.syncAppearance()
@@ -476,7 +482,7 @@ import LauncherCore
             for theme in LauncherTheme.allCases {
                 owner.configuration.settings.workbenchTheme = theme
                 model.syncAppearance(); controller.refreshAppearance()
-                check(controller.islandTheme == theme && controller.islandMaterialOpacity == initialOpacity
+                check(controller.islandTheme == theme && controller.islandMaterialOpacity == (initialAppearance.usesLightPalette ? 0.87 : 0.72)
                       && controller.islandTargetFrame == expandedTarget,
                       "mini retains its safe-area geometry and shared material for \(theme.rawValue)")
 #if DEBUG
@@ -518,7 +524,7 @@ import LauncherCore
                       "a real Mini down-arrow edits only the draft without opening the workbench or saving early")
                 check(press("mini-configure", in: host), "the real Mini confirms the keyboard-reordered draft")
                 await settle()
-                check(controller.preferences.cardOrder == [.network, .thermal, .disk, .memory, .todo, .claude, .codex, .traffic]
+                check(controller.preferences.cardOrder == [.network, .thermal, .capacity, .todo, .claude, .codex, .cpu, .traffic]
                       && controller.preferences.visibleCards == WorkbenchMiniCardID.defaultVisible && !ordinary.isVisible,
                       "saving persists the real down-arrow reorder within the quota column without navigation")
                 guard let editingHost = miniWindow.contentView else {
@@ -537,7 +543,7 @@ import LauncherCore
                 await settle()
                 let compact = WorkbenchMiniLayout.size(cards: controller.preferences.activeCards(available: controller.availableMiniCards),
                     screenWidth: screen.frame.width, safeTop: screen.safeAreaInsets.top, notchWidth: notchWidth)
-                check(controller.preferences.activeCards(available: controller.availableMiniCards) == [.network, .thermal, .disk, .memory, .todo]
+                check(controller.preferences.activeCards(available: controller.availableMiniCards) == [.network, .thermal, .capacity, .todo, .cpu]
                       && controller.islandTargetFrame?.width == compact.width && controller.islandTargetFrame?.height == miniSize.height,
                       "hiding a column contracts the real Mini width while preserving its fixed safe-area height")
                 if let resizedHost = miniWindow.contentView {
@@ -556,7 +562,7 @@ import LauncherCore
                       && controller.preferences.cardOrder == WorkbenchMiniCardID.builtIn && controller.preferences.usesDefaultLayout
                       && controller.islandTargetFrame == expandedTarget
                       && controller.islandWindowNumber == anticipationWindow,
-                      "restoring seven default cards reuses the same native panel and restores its three-column geometry")
+                      "restoring seven default cards reuses the same native panel and restores its four-column geometry")
             } else { check(false, "the real Mini exposes its own native content for modular interactions") }
             controller.handleApplicationActivation(processIdentifier: ProcessInfo.processInfo.processIdentifier + 100_000)
             await settle()

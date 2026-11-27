@@ -59,7 +59,7 @@ final class WBEditableComboSurface: NSView, NSTextFieldDelegate {
         if let index = options.firstIndex(of: value) { choices.selectItem(at: index) } else { choices.select(nil) }
         for (index, item) in choices.itemArray.enumerated() { item.state = options[index] == value ? .on : .off }
         field.isEnabled = enabled; choices.isEnabled = enabled && !options.isEmpty
-        choices.workbenchTheme = palette.theme; choices.interfaceOpacity = palette.opacity; choices.interfaceLight = palette.light
+        choices.workbenchTheme = palette.theme; choices.interfaceOpacity = palette.opacity; choices.interfaceLight = palette.light; choices.artwork = palette.appearance
         field.textColor = palette.nsText.withAlphaComponent(enabled ? 1 : 0.4)
         unit.stringValue = suffix; unit.textColor = palette.nsSecondary.withAlphaComponent(enabled ? 1 : 0.4)
         field.setAccessibilityLabel(title); field.toolTip = title + "：可输入或从下拉列表选择"
@@ -124,7 +124,7 @@ final class WBComboMenuButton: WBPopUpButton {
     override func mouseEntered(with event: NSEvent) { super.mouseEntered(with: event); hovering = isEnabled; needsDisplay = true }
     override func mouseExited(with event: NSEvent) { super.mouseExited(with: event); hovering = false; needsDisplay = true }
     override func draw(_ dirtyRect: NSRect) {
-        let palette = ThemePalette(theme: workbenchTheme, opacity: interfaceOpacity, light: interfaceLight)
+        let palette = ThemePalette(theme: workbenchTheme, opacity: interfaceOpacity, light: interfaceLight, appearance: artwork)
         let path = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 8, yRadius: 8)
         NSColor(palette.control).setFill(); path.fill()
         let active = isEnabled && (hovering || fieldFocused || isHighlighted)

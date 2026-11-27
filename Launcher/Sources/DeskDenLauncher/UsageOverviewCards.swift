@@ -163,8 +163,6 @@ struct UsageAIQuotaCard: View {
     let timeZone: TimeZone
     var categoryTitle: String = "订阅"
     var reading = false
-    /// Leaves room for an action the caller lays over the card (see `UsageCardActionAnchor`).
-    var reservesAction = false
     @Environment(\.workbenchPalette) private var palette
     private var name: String { display.displayName ?? summary.title }
     /// The card states its real reason (现行规范 9.3, U2): "reading" only
@@ -204,7 +202,7 @@ struct UsageAIQuotaCard: View {
                 }
                 Spacer(minLength: 4)
                 if let status { WBStatusPill(title: status) }
-            }.frame(height: 36).padding(.bottom, 12)
+            }.padding(.trailing, 39).frame(height: 36).padding(.bottom, 12)
             if let snapshot = summary.snapshot, !snapshot.availableWindows.isEmpty {
                 let windows = snapshot.availableWindows
                 ForEach(Array(windows.prefix(2).enumerated()), id: \.offset) { _, window in
@@ -222,18 +220,12 @@ struct UsageAIQuotaCard: View {
                         .frame(maxWidth: .infinity, minHeight: 51, alignment: .topLeading)
                 }
             } else {
-                // One centered group: reason, detail and, for an off source, the
-                // "开启读取" slot right below the detail (现行规范 9.3, U2).
                 VStack(alignment: .leading, spacing: 8) {
                     HStack(spacing: 7) {
                         Image(systemName: isReading ? "arrow.triangle.2.circlepath" : "info.circle").font(.system(size: 14)).foregroundStyle(palette.muted)
                         Text(emptyTitle).font(.system(size: 13, weight: .medium)).foregroundStyle(palette.text)
                     }
                     Text(emptyDetail).font(.system(size: 11)).foregroundStyle(palette.secondary).lineLimit(2).fixedSize(horizontal: false, vertical: true)
-                    if reservesAction {
-                        // The card is itself a button, so the real action is laid over this slot.
-                        Color.clear.frame(width: 60, height: 28).anchorPreference(key: UsageCardActionAnchor.self, value: .bounds) { $0 }
-                    }
                 }.padding(.bottom, 8).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
             }
             if let date = summary.updatedAt {
@@ -251,10 +243,17 @@ struct UsageAIQuotaCard: View {
     }
 }
 
-/// Where a card that is itself a button reserves room for a separate action.
-struct UsageCardActionAnchor: PreferenceKey {
-    static var defaultValue: Anchor<CGRect>? { nil }
-    static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) { value = value ?? nextValue() }
+extension View {
+    /// The switch and the detail button are sibling accessibility actions.
+    func usageCollectionSwitch(_ key: String, name: String, isOn: Binding<Bool>, busy: Bool = false) -> some View {
+        overlay(alignment: .topTrailing) {
+            Toggle(name + "用量更新", isOn: isOn)
+                .toggleStyle(.switch).controlSize(.small).labelsHidden()
+                .accessibilityLabel(name + "用量更新").accessibilityIdentifier("fc.usage.enabled." + key)
+                .help(isOn.wrappedValue ? "停用此来源的用量更新" : "启用此来源的用量更新")
+                .disabled(busy).frame(height: 36).padding([.top, .trailing], 14)
+        }
+    }
 }
 
 extension UsageAIQuotaCard {
@@ -316,7 +315,7 @@ struct ProviderQuotaCard: View {
                 TimelineView(.periodic(from: .now, by: 60)) { tick in
                     if let status = status(at: tick.date) { WBStatusPill(title: status) }
                 }
-            }.frame(height: 36).padding(.bottom, 14)
+            }.padding(.trailing, 39).frame(height: 36).padding(.bottom, 14)
             if let snapshot = state.snapshot {
                 HStack {
                     Text("本周期已用").foregroundStyle(palette.secondary)
@@ -370,9 +369,9 @@ struct ProviderQuotaCard: View {
     private func footer(at date: Date) -> String {
         if refreshing { return "正在更新" }
         let age = state.snapshot.map { UsageObservationAge.text(since: $0.observedAt, now: date) }
+        if !source.enabled { return "已暂停" + (age.map { " · 上次读数 " + $0 } ?? "") }
         if state.refresh.authenticationRequired { return "需重连" + (age.map { " · 上次读数 " + $0 } ?? "") }
         if state.refresh.failureCount > 0 { return age.map { "更新失败 · 上次读数 " + $0 } ?? "更新失败 · 尚无有效读数" }
-        if !source.enabled { return "已暂停" + (age.map { " · 上次读数 " + $0 } ?? "") }
         guard let age else { return "尚无有效读数" }
         let stale = state.status(at: date, maximumAge: source.refreshPolicy.maximumInterval) == .stale
         return (stale ? "上次读数 " : "更新于 ") + age

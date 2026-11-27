@@ -70,6 +70,22 @@ import LauncherCore
                   && keysAfterRename == storedKeys && fixture.app.usageAppearance.appearance(for: key).displayName == "Renamed API fixture",
                   "renaming keeps the same connection and credential without another request")
 
+            let previousSnapshot = fixture.api.state(for: source.id).snapshot
+            check(fixture.api.setEnabled(false, id: source.id), "API source pauses with its editor still open")
+            manager.draft.secret = "not-a-replacement-key"; manager.save(app: fixture.app)
+            let blockedAPI = await settle(manager)
+            let blockedRequests = await fixture.balanceClient.requestCount()
+            check(blockedAPI && manager.error == UsageConnectionManager.pausedMessage && blockedRequests == requestCount
+                  && fixture.api.state(for: source.id).snapshot == previousSnapshot,
+                  "a previously opened API editor cannot validate a new key while the source is paused")
+            manager.draft.secret = ""; manager.draft.name = "Paused API"; manager.draft.appearance.icon = .symbol("network")
+            manager.save(app: fixture.app)
+            let savedPausedAPI = await settle(manager)
+            check(savedPausedAPI && manager.error == nil && fixture.api.sources.first?.enabled == false
+                  && fixture.api.sources.first?.credentialID == source.credentialID && fixture.api.state(for: source.id).snapshot == previousSnapshot
+                  && fixture.app.usageAppearance.appearance(for: key).displayName == "Paused API",
+                  "a paused API source accepts display edits and keeps its last balance and credential")
+
             let invalid = UsageConnectionManager(); invalid.selectService(.deepseek)
             invalid.draft.secret = "not-another-real-key"; invalid.draft.appearance.categoryID = "deleted-category"
             invalid.save(app: fixture.app)
@@ -91,6 +107,32 @@ import LauncherCore
                   && fixture.provider.sources.first?.refreshPolicy.maximumInterval == 43200 && trafficRequests == 0,
                   "editing traffic name and frequency retains its order and performs no credential query")
 
+            let mailbox = ProviderUsageBrowserMailbox(directory: fixture.app.providerBrowser.directory)
+            try mailbox.heartbeat()
+            trafficEditor.verifyOrder(app: fixture.app)
+            for _ in 0..<100 where (try mailbox.requests()).isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+            let pendingOrders = try mailbox.requests()
+            check(pendingOrders.count == 1, "the enabled editor issues one order request to its isolated browser mailbox")
+            check(fixture.provider.setEnabled(false, id: fixture.traffic.id), "traffic source pauses during order validation")
+            let cancelledOrder = await settle(trafficEditor)
+            let ordersAfterPause = try mailbox.requests()
+            check(cancelledOrder && trafficEditor.error != nil && ordersAfterPause.isEmpty && fixture.provider.state(for: fixture.traffic.id).snapshot == nil,
+                  "pausing during browser validation cancels the request and rejects its observation")
+            trafficEditor.verifyOrder(app: fixture.app)
+            let blockedOrders = try mailbox.requests()
+            check(!trafficEditor.busy && trafficEditor.error == UsageConnectionManager.pausedMessage && blockedOrders.isEmpty,
+                  "the old editor cannot start another Chrome read while IPRoyal is paused")
+            trafficEditor.draft.name = "Paused traffic"; trafficEditor.draft.appearance.icon = .symbol("globe")
+            trafficEditor.save(app: fixture.app)
+            let renamedPausedTraffic = await settle(trafficEditor)
+            check(renamedPausedTraffic && trafficEditor.error == nil && fixture.provider.sources.first?.enabled == false
+                  && fixture.app.usageAppearance.appearance(for: trafficKey).displayName == "Paused traffic",
+                  "saving appearance from an earlier traffic draft preserves the current pause")
+            trafficEditor.draft.resourceID = "9999"; trafficEditor.save(app: fixture.app)
+            let changedPausedTraffic = await settle(trafficEditor)
+            check(changedPausedTraffic && trafficEditor.error == UsageConnectionManager.pausedMessage && fixture.provider.sources.first?.resourceID == fixture.traffic.resourceID,
+                  "a paused order cannot be replaced through a different connection window")
+
             let codexKey = UsagePresentationSourceID.ai(.codex)
             let originalCodex = UsageCardAppearance(displayName: "My subscription", icon: .brand(.chatgpt), categoryID: category.id)
             check(fixture.app.usageAppearance.saveAppearance(originalCodex, for: codexKey), "existing subscription display is prepared")
@@ -101,6 +143,17 @@ import LauncherCore
                   && fixture.app.usageAppearance.appearance(for: codexKey) == originalCodex
                   && fixture.ai.configuration(for: .codex).declaredPlan == .pro,
                   "adding a built-in subscription cannot overwrite its existing display or plan")
+            duplicate.connectSubscription(app: fixture.app)
+            check(!duplicate.busy && duplicate.error == UsageConnectionManager.pausedMessage && !fixture.ai.configuration(for: .codex).enabled,
+                  "adding the same local subscription cannot implicitly turn a paused source back on")
+            let pausedSubscription = UsageConnectionManager(sourceID: codexKey); pausedSubscription.prepare(app: fixture.app)
+            pausedSubscription.draft.name = "Paused Codex"; pausedSubscription.save(app: fixture.app)
+            let renamedPausedSubscription = await settle(pausedSubscription)
+            check(renamedPausedSubscription && pausedSubscription.error == nil && !fixture.ai.configuration(for: .codex).enabled
+                  && fixture.app.usageAppearance.appearance(for: codexKey).displayName == "Paused Codex",
+                  "a paused subscription can save its name without enabling a read")
+            _ = fixture.app.usageAppearance.saveAppearance(originalCodex, for: codexKey)
+            check(fixture.ai.setEnabled(true, provider: .codex), "explicitly enabling the source unlocks the connection action")
             duplicate.connectSubscription(app: fixture.app)
             check(duplicate.busy && duplicate.selectedSourceID == codexKey,
                   "one click connects the unique local source directly from the new form")

@@ -23,7 +23,6 @@ struct UsageConnectionDraft: Equatable {
     var resourceID = ""
     var secret = ""
     var declaredPlan: AIAccountPlan?
-    var enabled = true
     var thresholdMB = "1000"
     var minimumHours = "1"
     var maximumHours = "6"
@@ -102,6 +101,13 @@ struct UsageManagedConnection: Identifiable {
         return source.credentialID != nil && draft.service?.trafficKind == source.kind
             && draft.resourceID.trimmingCharacters(in: .whitespacesAndNewlines) == source.resourceID
     }
+    static let pausedMessage = "来源已暂停。请在用量概览启用后再读取或验证连接。"
+    func sourceIsPaused(app: WorkbenchAppModel) -> Bool {
+        if let provider = draft.service?.aiProvider { return !app.ai.configuration(for: provider).enabled }
+        if let id = originalTraffic?.id { return app.providerUsage.sources.first { $0.id == id }?.enabled != true }
+        if let id = originalAPI?.id { return app.apiBalance.sources.first { $0.id == id }?.enabled != true }
+        return false
+    }
     var primaryTitle: String {
         if busy { return "正在处理…" }
         if draft.service == .deepseek && (originalAPI == nil || !draft.secret.isEmpty) { return "验证并保存" }
@@ -126,15 +132,15 @@ struct UsageManagedConnection: Identifiable {
             let key = UsagePresentationSourceID.service(source.id), appearance = app.usageAppearance.appearance(for: key)
             let state = app.providerUsage.state(for: source.id)
             return .init(id: key, name: appearance.displayName ?? source.name,
-                         detail: (source.kind == .iproyal ? "订单 " : "实例 ") + source.resourceID,
+                         detail: source.enabled ? (source.kind == .iproyal ? "订单 " : "实例 ") + source.resourceID : "已暂停",
                          service: source.kind == .iproyal ? .iproyal : .bandwagon, appearance: appearance,
-                         connected: state.snapshot != nil && state.message == nil)
+                         connected: source.enabled && state.snapshot != nil && state.message == nil)
         }
         entries += app.apiBalance.sources.map { source in
             let key = UsagePresentationSourceID.api(source.id), appearance = app.usageAppearance.appearance(for: key)
             let state = app.apiBalance.state(for: source.id)
-            return .init(id: key, name: appearance.displayName ?? source.name, detail: "DeepSeek API",
-                         service: .deepseek, appearance: appearance, connected: state.snapshot != nil && state.message == nil)
+            return .init(id: key, name: appearance.displayName ?? source.name, detail: source.enabled ? "DeepSeek API" : "已暂停",
+                         service: .deepseek, appearance: appearance, connected: source.enabled && state.snapshot != nil && state.message == nil)
         }
         return entries
     }
@@ -171,7 +177,7 @@ struct UsageManagedConnection: Identifiable {
             if self.draft.name.isEmpty || self.draft.name == old?.defaultName { self.draft.name = service?.defaultName ?? "" }
             self.newIdentifier = UUID()
             self.draft.service = service; self.draft.resourceID = ""; self.draft.secret = ""
-            self.draft.declaredPlan = nil; self.draft.enabled = true
+            self.draft.declaredPlan = nil
             self.editedDisplayFields.remove(.plan)
             self.draft.minimumHours = "1"; self.draft.maximumHours = "6"; self.draft.thresholdMB = "1000"
             self.verifiedOrder = nil; self.verifiedResourceID = nil; self.error = nil; self.notice = nil
@@ -190,6 +196,7 @@ struct UsageManagedConnection: Identifiable {
 
     func connectSubscription(app: WorkbenchAppModel, allowDirectorySelection: Bool = false, claude: ClaudeConnectionAction = .check) {
         guard !busy, let provider = draft.service?.aiProvider else { return }
+        guard !sourceIsPaused(app: app) else { notice = nil; error = Self.pausedMessage; return }
         // Local subscriptions are unique sources. Connecting from the new form
         // reuses that source without replacing its saved card customization.
         if isNew {
@@ -226,7 +233,7 @@ struct UsageManagedConnection: Identifiable {
     func updateSubscriptionStatus(app: WorkbenchAppModel) {
         guard let provider = waitingForSubscription,
               let summary = app.ai.providerSummaries.first(where: { $0.provider == provider }),
-              summary.state == .ready,
+              app.ai.configuration(for: provider).enabled, summary.state == .ready,
               let source = summary.snapshot?.source,
               provider == .claude ? [.claudeCLI, .claudeStatusLine].contains(source) : source == .localSession else { return }
         waitingForSubscription = nil
@@ -235,21 +242,42 @@ struct UsageManagedConnection: Identifiable {
     func checkBrowser(app: WorkbenchAppModel) {
         guard !busy else { return }
         error = nil
-        notice = app.providerBrowser.isConnected ? "已检测到 Chrome 连接器，可以读取订单。" : "尚未检测到连接器，请打开连接指南完成安装并保持 Chrome 运行。"
+        if app.providerBrowser.isConnected {
+            notice = sourceIsPaused(app: app) ? "已检测到 Chrome 连接器。当前来源已暂停。" : "已检测到 Chrome 连接器，可以读取订单。"
+        } else {
+            notice = "尚未检测到连接器，请打开连接指南完成安装并保持 Chrome 运行。"
+        }
     }
     func verifyOrder(app: WorkbenchAppModel) {
         guard !busy, draft.service == .iproyal else { return }
+        guard !sourceIsPaused(app: app) else { notice = nil; error = Self.pausedMessage; return }
         let candidate: ProviderUsageConfiguration
-        do { candidate = try trafficConfiguration() } catch { self.error = error.localizedDescription; return }
+        do { candidate = try trafficConfiguration(currentSources: app.providerUsage.sources) } catch { self.error = error.localizedDescription; return }
+        verifiedOrder = nil; verifiedResourceID = nil
         busy = true; error = nil; notice = nil
         Task { @MainActor [weak self, weak app] in
             guard let self, let app else { return }
             defer { self.busy = false }
             do {
-                let snapshot = try await app.providerBrowser.request(configuration: candidate)
+                guard !self.sourceIsPaused(app: app) else { throw ProviderUsageFailure.unavailable(Self.pausedMessage) }
+                let read = Task {
+                    try Task.checkCancellation()
+                    return try await app.providerBrowser.request(configuration: candidate)
+                }
+                // The overview may pause or remove this source while Chrome is reading.
+                let observation = self.originalTraffic.map { source in
+                    app.providerUsage.$sources.sink { sources in
+                        if !sources.contains(where: { $0.id == source.id && $0.enabled }) { read.cancel() }
+                    }
+                }
+                defer { observation?.cancel() }
+                let snapshot = try await read.value
+                guard !read.isCancelled, !self.sourceIsPaused(app: app) else { throw ProviderUsageFailure.cancelled }
                 self.verifiedOrder = snapshot; self.verifiedResourceID = candidate.resourceID
                 self.notice = "已读取订单额度，保存后添加到卡片列表。"
-            } catch { self.error = error.localizedDescription }
+            } catch {
+                self.error = self.sourceIsPaused(app: app) ? Self.pausedMessage : error.localizedDescription
+            }
         }
     }
     func save(app: WorkbenchAppModel) {
@@ -279,18 +307,27 @@ struct UsageManagedConnection: Identifiable {
             var changedPlanProvider: AIProvider?
             do {
                 let key: String
+                if let id = self.originalTraffic?.id, !app.providerUsage.sources.contains(where: { $0.id == id }) {
+                    throw ProviderUsageFailure.unavailable("连接已移除，请重新选择来源。")
+                }
+                if self.sourceIsPaused(app: app),
+                   !self.draft.secret.isEmpty || self.originalTraffic.map({ self.draft.resourceID.trimmingCharacters(in: .whitespacesAndNewlines) != $0.resourceID }) == true {
+                    throw ProviderUsageFailure.unavailable(Self.pausedMessage)
+                }
                 if let provider = service.aiProvider {
                     key = UsagePresentationSourceID.ai(provider)
                     previousPlan = app.ai.configuration(for: provider).declaredPlan
-                    guard app.ai.setDeclaredPlan(self.draft.declaredPlan, provider: provider) else {
-                        throw AIUsageError.invalid(app.ai.errorMessage ?? "会员显示设置未能保存。")
+                    if self.editedDisplayFields.contains(.plan), previousPlan != self.draft.declaredPlan {
+                        guard app.ai.setDeclaredPlan(self.draft.declaredPlan, provider: provider) else {
+                            throw AIUsageError.invalid(app.ai.errorMessage ?? "会员显示设置未能保存。")
+                        }
+                        changedPlanProvider = provider
                     }
-                    changedPlanProvider = provider
                 } else if service == .deepseek {
                     let source = try await app.apiBalance.validateAndSave(name: name, key: self.draft.secret, editingID: self.originalAPI?.id)
                     self.originalAPI = source; key = UsagePresentationSourceID.api(source.id)
                 } else {
-                    let candidate = try self.trafficConfiguration()
+                    let candidate = try self.trafficConfiguration(currentSources: app.providerUsage.sources)
                     let resourceChanged = self.originalTraffic?.resourceID != candidate.resourceID
                     if service == .iproyal, resourceChanged, self.verifiedResourceID != candidate.resourceID {
                         throw ProviderUsageFailure.unavailable("请先读取此订单的额度，确认连接有效。")
@@ -300,7 +337,7 @@ struct UsageManagedConnection: Identifiable {
                     }
                     self.originalTraffic = app.providerUsage.sources.first { $0.id == candidate.id }
                     key = UsagePresentationSourceID.service(candidate.id)
-                    if let snapshot = self.verifiedOrder, self.verifiedResourceID == candidate.resourceID, candidate.enabled {
+                    if let snapshot = self.verifiedOrder, self.verifiedResourceID == candidate.resourceID, self.originalTraffic?.enabled == true {
                         _ = app.providerUsage.acceptBrowserSnapshot(snapshot, for: candidate.id)
                     }
                 }
@@ -321,13 +358,17 @@ struct UsageManagedConnection: Identifiable {
         }
     }
 
-    func trafficConfiguration() throws -> ProviderUsageConfiguration {
+    func trafficConfiguration(currentSources: [ProviderUsageConfiguration]? = nil) throws -> ProviderUsageConfiguration {
         guard let kind = draft.service?.trafficKind,
               let threshold = Double(draft.thresholdMB), threshold.isFinite, threshold >= 1, threshold <= 10_000_000,
               let minimum = Double(draft.minimumHours), let maximum = Double(draft.maximumHours) else { throw ProviderUsageFailure.invalidConfiguration }
         var candidate = originalTraffic ?? .init(id: newIdentifier, kind: kind, name: "", resourceID: "")
+        if originalTraffic != nil, let currentSources {
+            guard let current = currentSources.first(where: { $0.id == candidate.id }) else { throw ProviderUsageFailure.invalidConfiguration }
+            candidate = current
+        }
         candidate.kind = kind; candidate.name = draft.name.trimmingCharacters(in: .whitespacesAndNewlines)
-        candidate.resourceID = draft.resourceID.trimmingCharacters(in: .whitespacesAndNewlines); candidate.enabled = draft.enabled
+        candidate.resourceID = draft.resourceID.trimmingCharacters(in: .whitespacesAndNewlines)
         candidate.refreshPolicy = .init(byteThreshold: UInt64((threshold * 1_000_000).rounded()), minimumInterval: minimum * 3600, maximumInterval: maximum * 3600)
         try candidate.validate(); return candidate
     }
@@ -373,7 +414,7 @@ struct UsageManagedConnection: Identifiable {
         draft.appearance.categoryID = app.usageAppearance.categoryID(for: key, defaultID: defaultID)
         if let provider = entry.service.aiProvider { draft.declaredPlan = app.ai.configuration(for: provider).declaredPlan }
         if let source = app.providerUsage.sources.first(where: { UsagePresentationSourceID.service($0.id) == key }) {
-            originalTraffic = source; draft.resourceID = source.resourceID; draft.enabled = source.enabled
+            originalTraffic = source; draft.resourceID = source.resourceID
             draft.thresholdMB = ProviderUsageEditor.number(Double(source.refreshPolicy.byteThreshold) / 1_000_000)
             draft.minimumHours = ProviderUsageEditor.number(source.refreshPolicy.minimumInterval / 3600)
             draft.maximumHours = ProviderUsageEditor.number(source.refreshPolicy.maximumInterval / 3600)

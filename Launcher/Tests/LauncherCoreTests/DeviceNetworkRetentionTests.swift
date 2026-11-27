@@ -109,6 +109,97 @@ final class DeviceNetworkRetentionTests: XCTestCase {
         XCTAssertEqual(traffic.retainedTotal(scope: .ethernet).coveredSeconds, 0)
     }
 
+    func testActivityWindowClipsWeeksAndPreservesMissingAndMeasuredZero() throws {
+        let zone = try XCTUnwrap(TimeZone(identifier: "America/Los_Angeles"))
+        var traffic = DeviceTrafficLedger(now: start, timeZone: zone)
+        let calendar = traffic.calendar
+        func day(_ key: String) throws -> Date { try XCTUnwrap(DeviceNetworkLedger.date(forDay: key, calendar: calendar)) }
+        func sample(_ download: UInt64, _ seconds: Double) -> DeviceNetworkDay {
+            var value = DeviceNetworkDay(); value.received = download; value.coveredSeconds = seconds; return value
+        }
+        let cutoff = try day("2026-03-10")
+        traffic.scopes[.wifi]?.days = ["2026-03-07": sample(20, 5), "2026-03-08": sample(0, 8),
+                                       "2026-03-10": sample(4, 2), "2026-03-11": sample(77, 3)]
+        let window = traffic.historyWindow(scope: .wifi, period: .recent, at: cutoff.addingTimeInterval(10))
+        XCTAssertEqual(window.range.start, try day("2025-04-01"))
+        XCTAssertEqual(window.total.received, 24)
+        XCTAssertEqual(window.recordedDays, 3)
+        XCTAssertEqual(window.days.last?.id, cutoff)
+        XCTAssertEqual(window.days.last?.cumulative?.received, 24)
+        let zero = try XCTUnwrap(window.days.first { $0.id == (try? day("2026-03-08")) })
+        XCTAssertEqual(zero.value?.totalBytes, 0)
+        XCTAssertEqual(zero.value?.coveredSeconds, 8)
+        XCTAssertEqual(zero.cumulative?.received, 20)
+        XCTAssertNil(window.days.first { $0.id == (try? day("2026-03-09")) }?.cumulative)
+        XCTAssertEqual(window.clippedRange(.day, at: zero.id).duration, 23 * 3600)
+        let week = try XCTUnwrap(window.rows[.week]?.first)
+        XCTAssertEqual(week.span.start, try day("2026-03-09"))
+        XCTAssertEqual(week.span.end, try day("2026-03-11"))
+        XCTAssertEqual(week.value.received, 4)
+        let drilled = traffic.historyWindow(scope: .wifi, period: .recent, within: week.span, at: cutoff)
+        XCTAssertEqual(drilled.total, week.value)
+        XCTAssertEqual(drilled.rows[.day]?.count, 1)
+        XCTAssertEqual(traffic.historyWindow(scope: .ethernet, period: .recent, at: cutoff).total.coveredSeconds, 0)
+        traffic.scopes[.wifi]?.days["2026-02-28"] = sample(100, 4)
+        traffic.scopes[.wifi]?.days["2026-03-01"] = sample(7, 2)
+        let march = traffic.historyWindow(scope: .wifi, period: .month(try day("2026-03-01")), at: cutoff)
+        let firstWeek = try XCTUnwrap(march.rows[.week]?.last)
+        XCTAssertEqual(firstWeek.span.start, try day("2026-03-01"))
+        XCTAssertEqual(firstWeek.span.end, try day("2026-03-02"))
+        XCTAssertEqual(firstWeek.value.received, 7)
+    }
+
+    func testActivityLeavesCompactedMonthOutOfDailyAndWeeklyCells() throws {
+        var traffic = DeviceTrafficLedger(now: start, timeZone: calendar.timeZone)
+        traffic.scopes[.all] = recorded(415)
+        let cutoff = calendar.date(byAdding: .day, value: 415, to: start)!
+        let window = traffic.historyWindow(scope: .all, period: .month(start), at: cutoff)
+        XCTAssertTrue(window.containsArchive)
+        let detailed = traffic.historyWindow(scope: .all, period: .month(start), within: window.range,
+                                             includesMonthlyArchives: false, at: cutoff)
+        XCTAssertTrue(detailed.hasArchivedDates)
+        XCTAssertFalse(detailed.containsArchive)
+        XCTAssertEqual(detailed.total.received, 160)
+        XCTAssertEqual(window.total.received, 310)
+        XCTAssertEqual(window.recordedDays, 31)
+        XCTAssertEqual(window.rows[.month]?.first?.value, window.total)
+        XCTAssertEqual(window.days.first?.isArchived, true)
+        XCTAssertNil(window.days.first?.value)
+        XCTAssertEqual(window.days.last?.cumulative, window.total)
+        XCTAssertEqual(window.rows[.week]?.map { $0.value.received }.reduce(0,+), 160)
+        let clipped = DateInterval(start: calendar.date(byAdding: .day, value: 12, to: start)!,
+                                   end: calendar.date(byAdding: .day, value: 17, to: start)!)
+        let part = traffic.historyWindow(scope: .all, period: .month(start), within: clipped, at: cutoff)
+        XCTAssertTrue(part.omitsPartialArchive)
+        XCTAssertFalse(part.containsArchive)
+        XCTAssertEqual(part.total.received, 20)
+        XCTAssertEqual(part.days.last?.cumulative, part.total)
+    }
+
+    func testCompletedArchiveCarriesIntoNextMeasuredDayWithoutFillingGaps() throws {
+        var traffic = DeviceTrafficLedger(now: start, timeZone: calendar.timeZone)
+        var network = recorded(415) // Jan 1–15 are archived as one balance.
+        network.days.removeValue(forKey: "2020-01-16")
+        network.days.removeValue(forKey: "2020-01-17")
+        traffic.scopes[.all] = network
+        let january = traffic.historyWindow(scope: .all, period: .month(start),
+                                            at: calendar.date(byAdding: .month, value: 2, to: start)!)
+        let archive = try XCTUnwrap(network.archivedMonths["2020-01"])
+        var expected = archive.totals
+        let retained = try XCTUnwrap(network.days["2020-01-18"])
+        expected.merge(retained)
+        XCTAssertTrue(january.days.prefix(17).allSatisfy { $0.cumulative == nil })
+        XCTAssertEqual(january.days[17].value, retained)
+        XCTAssertEqual(january.days[17].cumulative, expected)
+        XCTAssertEqual(january.days.last?.cumulative, january.total)
+        XCTAssertEqual(january.rows[.week]?.reduce(0) { $0 + $1.value.received }, 140)
+        let earlierCutoff = try XCTUnwrap(DeviceNetworkLedger.date(forDay: "2020-01-15", calendar: calendar))
+        let unfinished = traffic.historyWindow(scope: .all, period: .month(start), at: earlierCutoff.addingTimeInterval(3600))
+        XCTAssertTrue(unfinished.omitsPartialArchive)
+        XCTAssertFalse(unfinished.containsArchive)
+        XCTAssertEqual(unfinished.total.received, 0)
+    }
+
     func testFifteenYearsStayBoundedAndMarkExpiredOlderMonths() throws {
         var ledger = DeviceNetworkLedger(now: start)
         for day in 0..<5_500 {

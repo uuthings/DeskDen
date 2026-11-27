@@ -22,13 +22,13 @@ struct WorkbenchHomeDeviceCard: View {
                     }
                     VStack(alignment: .leading, spacing: 5) {
                         Text(snapshot.deviceName).font(.system(size: 17, weight: .medium)).lineLimit(1)
-                        Text(snapshot.chipName).font(.system(size: 12)).foregroundStyle(HomeFluidPalette.secondary).lineLimit(1)
+                        Text(snapshot.chipName).font(.system(size: 12)).foregroundStyle(palette.secondary).lineLimit(1)
                     }
                     VStack(alignment: .leading, spacing: 9) {
                         HStack(spacing: 6) {
-                            Image(systemName: "thermometer.medium").font(.system(size: 14, weight: .light)).foregroundStyle(HomeFluidPalette.secondary)
+                            Image(systemName: "thermometer.medium").font(.system(size: 14, weight: .light)).foregroundStyle(palette.secondary)
                             temperature("CPU", snapshot.cpuTemperature, level: thermal.cpuLevel)
-                            Text("/").foregroundStyle(HomeFluidPalette.muted.opacity(0.65))
+                            Text("/").foregroundStyle(palette.muted.opacity(0.65))
                             temperature("GPU", snapshot.gpuTemperature, level: thermal.gpuLevel)
                             Spacer(minLength: 0)
                         }.font(.system(size: 12)).help(thermal.detail)
@@ -40,14 +40,14 @@ struct WorkbenchHomeDeviceCard: View {
                                 .foregroundStyle(batteryColor)
                                 .accessibilityIdentifier("home-battery-percent")
                             Spacer(minLength: 4)
-                            Text(batteryStatus).font(.system(size: 11)).foregroundStyle(HomeFluidPalette.muted)
+                            Text(batteryStatus).font(.system(size: 11)).foregroundStyle(palette.muted)
                         }
                     }
                     memory.padding(.top, 2)
                 }
                 .accessibilityElement(children: .contain).accessibilityIdentifier("home-device-content")
                 .padding(14).frame(maxWidth: .infinity).frame(height: 238)
-                .foregroundStyle(HomeFluidPalette.ink)
+                .foregroundStyle(palette.text)
                 .background(WorkbenchHomeSurface())
                 .contentShape(RoundedRectangle(cornerRadius: 15))
             }
@@ -82,10 +82,10 @@ struct WorkbenchHomeDeviceCard: View {
     }
     private func temperature(_ name: String, _ value: Double?, level: DeviceThermalLevel) -> some View {
         HStack(spacing: 3) {
-            Text(name).foregroundStyle(HomeFluidPalette.secondary)
+            Text(name).foregroundStyle(palette.secondary)
             Text(value.map { String(format: "%.0f°", $0) } ?? "—")
                 .fontWeight(.medium).monospacedDigit()
-                .foregroundStyle(level == .normal ? HomeFluidPalette.ink : level.color(palette: palette))
+                .foregroundStyle(level == .normal ? palette.text : level.color(palette: palette))
         }
     }
     private var fanReadout: some View {
@@ -99,12 +99,12 @@ struct WorkbenchHomeDeviceCard: View {
                 Text(fans.map { value in
                     value.map { String(format: "%.0f", $0) } ?? "—"
                 }.joined(separator: " / "))
-                    .fontWeight(.medium).monospacedDigit().foregroundStyle(HomeFluidPalette.ink)
+                    .fontWeight(.medium).monospacedDigit().foregroundStyle(palette.text)
                 Text("RPM").font(.system(size: 11))
             }
             Spacer(minLength: 0)
         }
-        .font(.system(size: 11)).foregroundStyle(HomeFluidPalette.secondary)
+        .font(.system(size: 11)).foregroundStyle(palette.secondary)
         .accessibilityElement(children: .combine).accessibilityIdentifier("home-fan-readout")
         .help("实际风扇转速；— 表示来源未提供，0 RPM 表示当前停转。")
     }
@@ -112,7 +112,7 @@ struct WorkbenchHomeDeviceCard: View {
         let memory = snapshot.memory
         return VStack(spacing: 7) {
             HStack(spacing: 5) {
-                Text("运行内存").foregroundStyle(HomeFluidPalette.secondary)
+                Text("运行内存").foregroundStyle(palette.secondary)
                 Text(memory.map { DeviceFormat.capacity($0.used) + " / " + DeviceFormat.capacity($0.total) } ?? "—")
                     .fontWeight(.medium).monospacedDigit().lineLimit(1)
                 Spacer(minLength: 0)
@@ -143,10 +143,10 @@ struct WorkbenchHomeDeviceCard: View {
     private var statusColor: Color {
         if thermal.level == .critical || snapshot.memory?.pressure == .critical { return palette.critical }
         if thermal.level == .warning || snapshot.memory?.pressure == .warning { return palette.warning }
-        return statusTitle == "运行正常" ? HomeFluidPalette.green : HomeFluidPalette.muted
+        return statusTitle == "运行正常" ? palette.success : palette.muted
     }
     private var batteryColor: Color {
-        guard let battery = snapshot.battery else { return HomeFluidPalette.muted }
+        guard let battery = snapshot.battery else { return palette.muted }
         return DeviceAppearance.battery(battery.percent, pluggedIn: battery.isPluggedIn, palette: palette)
     }
     private var batteryStatus: String {
@@ -184,46 +184,46 @@ struct WorkbenchHomeStorageCard: View {
                     Text("磁盘空间").font(.system(size: 13, weight: .medium))
                     Spacer(minLength: 4)
                     Text(disk?.name ?? cleaning.diskVolumeName ?? "本机磁盘")
-                        .font(.system(size: 11)).foregroundStyle(HomeFluidPalette.muted).lineLimit(1)
+                        .font(.system(size: 11)).foregroundStyle(palette.muted).lineLimit(1)
                 }.frame(height: 22)
-                Text("已用空间").font(.system(size: 11)).foregroundStyle(HomeFluidPalette.secondary).padding(.top, 13)
+                Text("已用空间").font(.system(size: 11)).foregroundStyle(palette.secondary).padding(.top, 13)
                 HStack(alignment: .firstTextBaseline, spacing: 4) {
                     WorkbenchHomeValue(value: DeviceFormat.storage(used), size: 24)
-                    Text("/ " + DeviceFormat.storage(total)).font(.system(size: 11)).foregroundStyle(HomeFluidPalette.secondary)
+                    Text("/ " + DeviceFormat.storage(total)).font(.system(size: 11)).foregroundStyle(palette.secondary)
                     Spacer(minLength: 4)
                     Text(UsagePercentage.text(percent)).font(.system(size: 17, weight: .medium)).monospacedDigit()
-                        .foregroundStyle(percent == nil ? HomeFluidPalette.muted : palette.usageColor(forPercent: percent))
+                        .foregroundStyle(percent == nil ? palette.muted : palette.usageColor(forPercent: percent))
                 }.padding(.top, 5)
                 capacityBar.padding(.top, 12)
                 // The used amount is the main value above; the legend names the
                 // bar's other two parts only.
                 HStack(alignment: .top, spacing: 6) {
-                    capacityLegend("立即空闲", value: immediatelyFree, color: HomeFluidPalette.green.opacity(0.20))
-                    capacityLegend("系统可回收（估算）", value: reclaimable, color: HomeFluidPalette.green.opacity(0.34))
+                    capacityLegend("立即空闲", value: immediatelyFree, color: palette.accent.opacity(0.20))
+                    capacityLegend("系统可回收（估算）", value: reclaimable, color: palette.accent.opacity(0.34))
                 }.padding(.top, 12)
                 Spacer(minLength: 6)
                 HStack(alignment: .bottom, spacing: 10) {
                     VStack(alignment: .leading, spacing: 5) {
-                        Text("可用空间").font(.system(size: 11)).foregroundStyle(HomeFluidPalette.secondary)
+                        Text("可用空间").font(.system(size: 11)).foregroundStyle(palette.secondary)
                         WorkbenchHomeValue(value: DeviceFormat.storage(available), size: 17)
                     }
                     Spacer(minLength: 4)
                     VStack(alignment: .trailing, spacing: 5) {
                         Text("可清理")
-                            .font(.system(size: 11)).foregroundStyle(HomeFluidPalette.secondary)
+                            .font(.system(size: 11)).foregroundStyle(palette.secondary)
                         if scanIsCurrent {
                             WorkbenchHomeValue(value: DeviceFormat.storage(cleaning.recommendedAllocatedBytes), size: 17)
-                                .foregroundStyle(HomeFluidPalette.green)
+                                .foregroundStyle(palette.accent)
                         } else {
                             Text(cleaning.screen == .scanning ? "扫描中" : cleaning.requiresRescan ? "重新扫描后查看" : "扫描后查看")
-                                .font(.system(size: 12, weight: .medium)).foregroundStyle(HomeFluidPalette.green)
+                                .font(.system(size: 12, weight: .medium)).foregroundStyle(palette.accent)
                         }
                     }
                 }
             }
             .accessibilityElement(children: .contain).accessibilityIdentifier("home-storage-content")
             .padding(14).frame(maxWidth: .infinity).frame(height: 232)
-            .foregroundStyle(HomeFluidPalette.ink)
+            .foregroundStyle(palette.text)
             .background(WorkbenchHomeSurface())
             .contentShape(RoundedRectangle(cornerRadius: 15))
         }
@@ -239,13 +239,13 @@ struct WorkbenchHomeStorageCard: View {
     private var capacityBar: some View {
         GeometryReader { geometry in
             ZStack(alignment: .leading) {
-                Capsule().fill(HomeFluidPalette.green.opacity(0.14))
+                Capsule().fill(palette.accent.opacity(0.14))
                 if let total, total > 0, let used {
                     HStack(spacing: 1) {
                         Rectangle().fill(palette.usageColor(forPercent: percent))
                             .frame(width: max(0, geometry.size.width * Double(used) / Double(total)))
                         if let reclaimable, reclaimable > 0 {
-                            Rectangle().fill(HomeFluidPalette.green.opacity(0.34))
+                            Rectangle().fill(palette.accent.opacity(0.34))
                                 .frame(width: max(0, geometry.size.width * Double(reclaimable) / Double(total) - 1))
                         }
                     }
@@ -261,12 +261,13 @@ struct WorkbenchHomeStorageCard: View {
                 Circle().fill(color).frame(width: 5, height: 5)
                 Text(title).font(.system(size: 11)).lineLimit(1)
             }
-            Text(DeviceFormat.storage(value)).font(.system(size: 11)).monospacedDigit().foregroundStyle(HomeFluidPalette.muted).lineLimit(1).padding(.leading, 8)
+            Text(DeviceFormat.storage(value)).font(.system(size: 11)).monospacedDigit().foregroundStyle(palette.muted).lineLimit(1).padding(.leading, 8)
         }.frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
 struct WorkbenchHomeNetworkCard: View {
+    @Environment(\.workbenchPalette) private var palette
     @ObservedObject var model: DeviceStatusModel
     @ObservedObject var context: WorkbenchContextModel
     var action: () -> Void
@@ -287,7 +288,7 @@ struct WorkbenchHomeNetworkCard: View {
                     Text("实时网络").font(.system(size: 13, weight: .medium))
                     Spacer(minLength: 4)
                     WorkbenchHomeStatus(title: hasReading ? "采集中" : model.snapshot.sampledAt == nil ? "读取中" : "暂无读数",
-                                        color: hasReading ? HomeFluidPalette.green : HomeFluidPalette.muted)
+                                        color: hasReading ? palette.success : palette.muted)
                 }.frame(height: 22)
                 HStack(alignment: .top) {
                     rate("下载", value: network.downloadBytesPerSecond, alignment: .leading)
@@ -302,12 +303,12 @@ struct WorkbenchHomeNetworkCard: View {
                     Text("最近 60 秒")
                     Spacer(minLength: 4)
                     Text("今日已记录")
-                    Text(todayTraffic).fontWeight(.medium).foregroundStyle(HomeFluidPalette.ink).monospacedDigit()
-                }.font(.system(size: 11)).foregroundStyle(HomeFluidPalette.muted)
+                    Text(todayTraffic).fontWeight(.medium).foregroundStyle(palette.text).monospacedDigit()
+                }.font(.system(size: 11)).foregroundStyle(palette.muted)
             }
             .accessibilityElement(children: .contain).accessibilityIdentifier("home-network-content")
             .padding(14).frame(maxWidth: .infinity).frame(height: 232)
-            .foregroundStyle(HomeFluidPalette.ink)
+            .foregroundStyle(palette.text)
             .background(WorkbenchHomeSurface())
             .contentShape(RoundedRectangle(cornerRadius: 15))
         }
@@ -321,13 +322,14 @@ struct WorkbenchHomeNetworkCard: View {
     }
     private func rate(_ title: String, value: Double?, alignment: HorizontalAlignment) -> some View {
         VStack(alignment: alignment, spacing: 6) {
-            Text(title).font(.system(size: 11)).foregroundStyle(HomeFluidPalette.secondary)
+            Text(title).font(.system(size: 11)).foregroundStyle(palette.secondary)
             WorkbenchHomeValue(value: DeviceFormat.rate(value), size: 24)
         }
     }
 }
 
 private struct WorkbenchHomeNetworkTrend: View {
+    @Environment(\.workbenchPalette) private var palette
     let points: [DeviceHistoryPoint]
     @ObservedObject var context: WorkbenchContextModel
     @State private var hover: CGPoint?
@@ -349,7 +351,7 @@ private struct WorkbenchHomeNetworkTrend: View {
                 var baseline = Path()
                 baseline.move(to: CGPoint(x: 0, y: size.height - 1))
                 baseline.addLine(to: CGPoint(x: size.width, y: size.height - 1))
-                canvas.stroke(baseline, with: .color(HomeFluidPalette.green.opacity(0.13)), lineWidth: 1)
+                canvas.stroke(baseline, with: .color(palette.accent.opacity(0.13)), lineWidth: 1)
                 var segments: [[CGPoint]] = [], current: [CGPoint] = []
                 var previous: UUID?
                 for point in values {
@@ -370,30 +372,30 @@ private struct WorkbenchHomeNetworkTrend: View {
                         line.addCurve(to: curve.end, control1: curve.control1, control2: curve.control2)
                     }
                     if segment.count == 1 {
-                        canvas.fill(Path(ellipseIn: CGRect(x: first.x - 1.5, y: first.y - 1.5, width: 3, height: 3)), with: .color(HomeFluidPalette.green))
+                        canvas.fill(Path(ellipseIn: CGRect(x: first.x - 1.5, y: first.y - 1.5, width: 3, height: 3)), with: .color(palette.accent))
                     } else {
                         var area = line
                         area.addLine(to: CGPoint(x: last.x, y: size.height))
                         area.addLine(to: CGPoint(x: first.x, y: size.height)); area.closeSubpath()
-                        canvas.fill(area, with: .color(HomeFluidPalette.green.opacity(0.075)))
-                        canvas.stroke(line, with: .color(HomeFluidPalette.green), style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
+                        canvas.fill(area, with: .color(palette.accent.opacity(0.075)))
+                        canvas.stroke(line, with: .color(palette.accent), style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
                     }
                 }
                 if let hover {
                     var guide = Path(); guide.move(to: CGPoint(x: hover.x, y: 0)); guide.addLine(to: CGPoint(x: hover.x, y: size.height))
-                    canvas.stroke(guide, with: .color(HomeFluidPalette.green.opacity(0.35)), style: StrokeStyle(lineWidth: 1, dash: [2, 3]))
+                    canvas.stroke(guide, with: .color(palette.accent.opacity(0.35)), style: StrokeStyle(lineWidth: 1, dash: [2, 3]))
                 }
             }
             .overlay {
                 if values.compactMap(value).isEmpty {
-                    Text("等待有效网络采样").font(.system(size: 11)).foregroundStyle(HomeFluidPalette.muted)
+                    Text("等待有效网络采样").font(.system(size: 11)).foregroundStyle(palette.muted)
                 }
             }
             .overlay(alignment: .topLeading) {
                 if let hover, let nearest = nearest(to: hover, width: geometry.size.width, end: end, points: values) {
                     Text(context.time(nearest.date, seconds: true) + "  " + DeviceFormat.rate(value(nearest)))
                         .font(.system(size: 10)).monospacedDigit().padding(5)
-                        .foregroundStyle(HomeFluidPalette.ink)
+                        .foregroundStyle(palette.text)
                         .background((colorScheme == .light ? Color.white : Color(red: 0.08, green: 0.14, blue: 0.17)).opacity(0.95), in: RoundedRectangle(cornerRadius: 5))
                         .allowsHitTesting(false)
                 }
@@ -412,11 +414,12 @@ private struct WorkbenchHomeNetworkTrend: View {
 }
 
 struct WorkbenchHomeWelcome: View {
+    @Environment(\.workbenchPalette) private var palette
     @ObservedObject var context: WorkbenchContextModel
     @Environment(\.workbenchAppearance) private var appearance
     private var ink: Color {
         switch appearance {
-        case .mistJade, .peachDune: ThemePalette(light: true).text
+        case .mistJade, .peachDune: palette.text
         default: .white
         }
     }
@@ -491,13 +494,14 @@ struct WorkbenchHomeWelcome: View {
 }
 
 private struct WorkbenchHomeValue: View {
+    @Environment(\.workbenchPalette) private var palette
     let value: String
     var size: CGFloat
     private var parts: [Substring] { value.split(separator: " ", maxSplits: 1) }
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 3) {
             Text(parts.first.map(String.init) ?? "—").font(.system(size: size, weight: .regular))
-            if parts.count > 1 { Text(String(parts[1])).font(.system(size: 11)).foregroundStyle(HomeFluidPalette.secondary) }
+            if parts.count > 1 { Text(String(parts[1])).font(.system(size: 11)).foregroundStyle(palette.secondary) }
         }.monospacedDigit().fixedSize(horizontal: true, vertical: false)
     }
 }
@@ -513,6 +517,7 @@ private struct WorkbenchHomeStatus: View {
 }
 
 private struct WorkbenchHomeCardButtonStyle: ButtonStyle {
+    @Environment(\.workbenchPalette) private var palette
     var radius: CGFloat = 15
     var highlight: Color = .white.opacity(0.22)
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -520,7 +525,7 @@ private struct WorkbenchHomeCardButtonStyle: ButtonStyle {
     @State private var hovering = false
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .overlay(RoundedRectangle(cornerRadius: radius).fill(configuration.isPressed ? HomeFluidPalette.green.opacity(0.075) : hovering ? highlight.opacity(colorScheme == .dark ? 0.3 : 1) : .clear).allowsHitTesting(false))
+            .overlay(RoundedRectangle(cornerRadius: radius).fill(configuration.isPressed ? palette.accent.opacity(0.075) : hovering ? highlight.opacity(colorScheme == .dark ? 0.3 : 1) : .clear).allowsHitTesting(false))
             .contentShape(RoundedRectangle(cornerRadius: radius))
             .onHover { hovering = $0 }.clickableCursor()
             .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: hovering)

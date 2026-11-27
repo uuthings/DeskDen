@@ -68,33 +68,20 @@ import UniformTypeIdentifiers
             let entries: [(id: String, name: String, category: String)] = [
                 (key, "Zulu", research.id), (serviceKey, "Alpha", network.id), (apiKey, "Bravo", research.id)
             ]
-            check(list.setOrdering(.added, ascending: true) && list.orderedSourceIDs(entries) == [serviceKey, key, apiKey],
-                  "creation order uses first registration and stays deterministic for equal creation times")
-            check(list.setOrdering(.added, ascending: false) && list.orderedSourceIDs(entries) == [apiKey, key, serviceKey],
-                  "descending creation order reverses the chronological ranking")
-            check(list.setOrdering(.name, ascending: true) && list.orderedSourceIDs(entries) == [serviceKey, apiKey, key],
-                  "ascending name order sorts the combined AI, service and API list")
-            check(list.setOrdering(.name, ascending: false) && list.orderedSourceIDs(entries) == [key, apiKey, serviceKey],
-                  "descending name order applies across source kinds")
-            let ties = entries.map { (id: $0.id, name: "Same name", category: $0.category) }
-            let descendingTies = list.orderedSourceIDs(ties)
-            let nameReload = UsagePresentationModel(dataDirectory: listDirectory)
-            check(!nameReload.preferences.ascending && nameReload.preferences.sort == .name
-                  && nameReload.orderedSourceIDs(Array(ties.reversed())) == descendingTies,
-                  "equal names keep the same order after reload and input reordering")
-            check(list.setOrdering(.name, ascending: true) && list.orderedSourceIDs(ties) == descendingTies,
-                  "switching sort direction keeps equal-name ties stable")
-            check(list.setOrdering(.category, ascending: true) && list.orderedSourceIDs(entries) == [apiKey, key, serviceKey],
-                  "category ordering sorts by category and then by source name")
-            check(list.setOrdering(.category, ascending: false) && list.orderedSourceIDs(entries) == [serviceKey, key, apiKey],
-                  "descending category ordering also reverses names within a category")
+            check(list.orderedSourceIDs(entries) == [serviceKey, apiKey, key], "all source types share alphabetical order")
+            let mixed = [(id: key, name: "Codex", category: research.id),
+                         (id: apiKey, name: "智算", category: research.id),
+                         (id: serviceKey, name: "搬瓦工", category: network.id)]
+            check(list.orderedSourceIDs(mixed) == [serviceKey, key, apiKey], "Chinese display names sort by pinyin together with Latin names")
+            let ties = entries.map { (id: $0.id, name: "Same", category: $0.category) }
+            check(list.orderedSourceIDs(ties) == list.orderedSourceIDs(Array(ties.reversed())), "equal names have a stable source ID tie-break")
             var reordered = list.preferences.categories.filter { $0.id != research.id && $0.id != network.id }
             reordered.insert(network, at: 0); reordered.insert(.init(id: research.id, title: "Renamed research"), at: 1)
-            check(list.replaceCategories(reordered) && list.setOrdering(.category, ascending: true)
+            check(list.replaceCategories(reordered)
                   && list.orderedSourceIDs(entries) == [serviceKey, apiKey, key]
                   && list.categoryTitle(for: apiKey, defaultID: "api-balance") == "Renamed research",
                   "category order and renaming update the shared catalog without changing assignments")
-            check(list.setOrdering(.category, ascending: true) && list.setCategoryFilter(research.id)
+            check(list.setCategoryFilter(research.id)
                   && list.orderedSourceIDs(entries) == [apiKey, key], "category filter selects assigned AI and API sources from one combined list")
             let filteredReload = UsagePresentationModel(dataDirectory: listDirectory)
             check(filteredReload.preferences.filterCategoryID == research.id && filteredReload.orderedSourceIDs(entries) == [apiKey, key]
@@ -176,7 +163,7 @@ import UniformTypeIdentifiers
             let rejected = !protected.setCollapsed(true, group: .ai)
             let after = try Data(contentsOf: configuration)
             check(protected.storageError != nil && rejected && after == damaged, "damaged presentation original blocks writes and stays intact")
-            let refusedNewSettings = !protected.setOrdering(.name, ascending: false) && !protected.setCategoryFilter(nil)
+            let refusedNewSettings = !protected.setCategoryFilter(nil)
                 && !protected.replaceCategories(protected.preferences.categories) && !protected.registerSources([key])
             let afterNewSettings = try Data(contentsOf: configuration)
             check(refusedNewSettings && afterNewSettings == damaged,

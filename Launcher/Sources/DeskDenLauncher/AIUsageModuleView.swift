@@ -351,7 +351,7 @@ struct AIUsageModuleView: View {
                     AIFactRow(title: "最后有效读数", value: value.updatedAt.map { aiShortDateTime($0, timeZone: timeZone) } ?? "尚无读数")
                         .help(value.updatedAt.map { UsageDatePresentation.withZone($0, timeZone: timeZone, location: displayLocation) } ?? "")
                     // Only a valid reading is colored; other states stay neutral (现行规范 9.3, U2).
-                    AIFactRow(title: "当前状态", value: model.configuration(for: provider).enabled ? value.state.title : "自动读取已关闭", color: value.state == .ready && model.configuration(for: provider).enabled ? palette.accent : nil)
+                    AIFactRow(title: "当前状态", value: model.configuration(for: provider).enabled ? value.state.title : "自动读取已关闭", color: value.state == .ready && model.configuration(for: provider).enabled ? palette.success : nil)
                     AIFactRow(title: "过期判定", value: "15 分钟未更新或窗口已重置")
                     AIFactRow(title: "额度提醒", value: model.alertRule.enabled ? "\(model.alertRule.warningPercent)% / \(model.alertRule.criticalPercent)% · " + model.notificationPermission.title : "未开启", last: true)
                     // Keep the surface stretched after moving its action back
@@ -583,7 +583,7 @@ struct AIUsageModuleView: View {
             GeometryReader { geometry in
                 HStack(spacing: 0) {
                     ForEach(totals, id: \.provider) { source in
-                        (source.provider == .codex ? palette.accent : palette.cool)
+                        (source.provider == .codex ? palette.success : palette.cool)
                             .frame(width: total > 0 ? geometry.size.width * Double(source.tokens) / Double(total) : 0)
                     }
                     if total == 0 { palette.soft }
@@ -974,7 +974,7 @@ private struct AIProviderQuotaCard: View {
             // Without windows the empty state above is the only explanation.
             if !windows.isEmpty {
             HStack(spacing: 5) {
-                Circle().fill(summary.state == .ready ? palette.accent : summary.state == .error ? palette.warning : palette.muted).frame(width: 5, height: 5)
+                Circle().fill(summary.state == .ready ? palette.success : summary.state == .error ? palette.warning : palette.muted).frame(width: 5, height: 5)
                 Text(summary.state.title)
                 if let updated = summary.updatedAt { UsageObservationAgeLabel(date: updated, prefix: "· ", timeZone: timeZone) }
                 Spacer(minLength: 0)

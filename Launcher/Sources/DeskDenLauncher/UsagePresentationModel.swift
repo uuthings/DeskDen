@@ -54,9 +54,6 @@ import UniformTypeIdentifiers
         guard next != preferences else { return storageError == nil }
         return persist(next)
     }
-    @discardableResult func setOrdering(_ sort: UsageCardSort, ascending: Bool) -> Bool {
-        var next = preferences; next.sort = sort; next.ascending = ascending; return persist(next)
-    }
     @discardableResult func setCategoryFilter(_ id: String?) -> Bool {
         var next = preferences; next.filterCategoryID = id; return persist(next)
     }
@@ -73,29 +70,15 @@ import UniformTypeIdentifiers
         return persist(next)
     }
     func orderedSourceIDs(_ entries: [(id: String, name: String, category: String)]) -> [String] {
-        let order = Dictionary(uniqueKeysWithValues: preferences.sourceOrder.enumerated().map { ($0.element, $0.offset) })
-        let categoryOrder = Dictionary(uniqueKeysWithValues: preferences.categories.enumerated().map { ($0.element.id, $0.offset) })
-        let filtered = entries.filter { entry in
-            preferences.filterCategoryID.map { categoryID(for: entry.id, defaultID: entry.category) == $0 } ?? true
+        let locale = Locale(identifier: "en_US_POSIX")
+        let keyed = entries.compactMap { entry -> (id: String, key: String)? in
+            if let filter = preferences.filterCategoryID, categoryID(for: entry.id, defaultID: entry.category) != filter { return nil }
+            let latin = entry.name.applyingTransform(.toLatin, reverse: false) ?? entry.name
+            return (entry.id, latin.folding(options: [.diacriticInsensitive, .caseInsensitive, .widthInsensitive], locale: locale))
         }
-        return filtered.sorted { first, second in
-            let result: ComparisonResult
-            switch preferences.sort {
-            case .added:
-                let a = appearance(for: first.id).addedAt ?? .distantPast, b = appearance(for: second.id).addedAt ?? .distantPast
-                if a != b { result = a < b ? .orderedAscending : .orderedDescending }
-                else {
-                    let firstIndex = order[first.id] ?? Int.max, secondIndex = order[second.id] ?? Int.max
-                    result = firstIndex == secondIndex ? .orderedSame : firstIndex < secondIndex ? .orderedAscending : .orderedDescending
-                }
-            case .name: result = first.name.localizedStandardCompare(second.name)
-            case .category:
-                let a = categoryOrder[categoryID(for: first.id, defaultID: first.category)] ?? Int.max
-                let b = categoryOrder[categoryID(for: second.id, defaultID: second.category)] ?? Int.max
-                result = a == b ? first.name.localizedStandardCompare(second.name) : a < b ? .orderedAscending : .orderedDescending
-            }
-            if result == .orderedSame { return first.id < second.id }
-            return preferences.ascending ? result == .orderedAscending : result == .orderedDescending
+        return keyed.sorted { lhs, rhs in
+            let result = lhs.key.compare(rhs.key, options: .numeric, locale: locale)
+            return result == .orderedSame ? lhs.id < rhs.id : result == .orderedAscending
         }.map(\.id)
     }
 

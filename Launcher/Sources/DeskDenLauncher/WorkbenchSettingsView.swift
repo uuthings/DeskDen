@@ -269,7 +269,7 @@ private struct WorkbenchMiniDisplaySettings: View {
                     }.padding(.vertical, 2)
                 }.frame(maxHeight: 180)
             }
-            Text("在 Mini 的编辑模式中拖动卡片调整顺序；城市、时区和温度单位沿用首页设置。")
+            Text("在 Mini 的编辑模式中拖动卡片调整顺序。已配置的 IPRoyal 需单独勾选。城市、时区和温度单位沿用首页设置。")
                 .font(.system(size: 11)).foregroundStyle(palette.muted)
             if let error = controller.error { Text(error).font(.system(size: 11)).foregroundStyle(palette.warning) }
         }.toggleStyle(WBCheckboxToggleStyle())
@@ -280,7 +280,7 @@ private struct WorkbenchMiniDisplaySettings: View {
         Text(title).font(.system(size: 13, weight: .medium)).foregroundStyle(palette.text)
     }
     private func cardToggle(_ card: WorkbenchMiniCardID, title: String) -> some View {
-        Toggle(title, isOn: Binding(get: { controller.preferences.activeCards(available: controller.availableMiniCards).contains(card) }, set: { controller.setMiniCard(card, visible: $0) }))
+        Toggle(title, isOn: Binding(get: { controller.visibleMiniCards.contains(card) }, set: { controller.setMiniCard(card, visible: $0) }))
             .help(title).accessibilityIdentifier("mini-display-card-" + card.rawValue)
     }
 }

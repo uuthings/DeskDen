@@ -373,14 +373,15 @@ import LauncherCore
     }
 
     static func networkPage(_ device: DeviceStatusModel, size: CGSize, light: Bool,
-                            modals: WorkbenchModalCoordinator? = nil) -> some View {
+                            modals: WorkbenchModalCoordinator? = nil, appearance: LauncherAppearance? = nil) -> some View {
         let metrics = WorkbenchShellMetrics(viewport: size)
         return NetworkMonitorView(model: device)
             .environment(\.workbenchModals, modals)
             .environment(\.workbenchPageWidth, metrics.pageWidth)
             .environment(\.workbenchPageInsets, .init(top: 24, leading: metrics.contentGutter, bottom: 24, trailing: metrics.contentGutter))
             .padding(.top, metrics.chromeHeight).padding(1)
-            .workbenchThemeEnvironment(theme: .qingbiMist, opacity: 0.70, backgroundMotion: false, appearance: light ? .light : .dark)
+            .background(WorkbenchFluidBackground())
+            .workbenchThemeEnvironment(theme: .qingbiMist, opacity: 0.70, backgroundMotion: false, appearance: appearance ?? (light ? .light : .dark))
             .nativeCheckAccessibility()
     }
 

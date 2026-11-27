@@ -2,59 +2,97 @@ import AppKit
 import LauncherCore
 import SwiftUI
 
-/// One approved material pair for every surface. Legacy theme/opacity values
-/// remain decodable, but no longer select a different product color system.
+/// The saved artwork selects the color family; the system appearance selects
+/// its light or dark default. Legacy theme and opacity settings stay decodable.
 struct ThemePalette: Sendable {
     let theme: LauncherTheme
     let opacity: Double
     let light: Bool
+    let appearance: LauncherAppearance
 
-    init(theme: LauncherTheme = .qingbiMist, opacity: Double = 0.70, light: Bool = false) {
-        self.theme = theme
-        self.opacity = opacity.isFinite ? min(0.90, max(0.50, opacity)) : 0.70
-        self.light = light
+    private struct Swatch: Sendable {
+        let accent, companion, onAccent, ink, paper, miniPanel, miniCard, onHeatThree: UInt32
+    }
+    private var swatch: Swatch { Self.swatch(for: appearance) }
+
+    private static func swatch(for appearance: LauncherAppearance) -> Swatch {
+        switch appearance {
+        case .light, .system: return .init(accent: 0x12627B, companion: 0xB88342, onAccent: 0xFFFFFF, ink: 0x172D38, paper: 0xF8FBFC, miniPanel: 0xACDFEA, miniCard: 0xD9F1F5, onHeatThree: 0x101F24)
+        case .mistJade: return .init(accent: 0x386451, companion: 0x84936A, onAccent: 0xFFFFFF, ink: 0x24372F, paper: 0xF8FBF7, miniPanel: 0xC3E2CA, miniCard: 0xE0F0E2, onHeatThree: 0x0E1D17)
+        case .peachDune: return .init(accent: 0x97533E, companion: 0xB5846D, onAccent: 0xFFFFFF, ink: 0x3B2A26, paper: 0xFFF9F5, miniPanel: 0xF6CBB4, miniCard: 0xFBE6DB, onHeatThree: 0x29150D)
+        case .dark: return .init(accent: 0xF0C580, companion: 0xAE8255, onAccent: 0x332619, ink: 0xF4EBDE, paper: 0x24201D, miniPanel: 0x413221, miniCard: 0x2E261D, onHeatThree: 0x172122)
+        case .indigoTide: return .init(accent: 0xA6C8EF, companion: 0x7588B8, onAccent: 0x19273A, ink: 0xEDF2FB, paper: 0x1D2534, miniPanel: 0x273F68, miniCard: 0x1D2C46, onHeatThree: 0x172122)
+        case .amethystNight: return .init(accent: 0xD8B5EA, companion: 0x9477AB, onAccent: 0x322238, ink: 0xF2EAF7, paper: 0x29212F, miniPanel: 0x49345D, miniCard: 0x31243F, onHeatThree: 0x172122)
+        }
     }
 
-    var nsText: NSColor { color(light ? 0x172D33 : 0xF3FCFF) }
-    var nsSecondary: NSColor { color(light ? 0x50676D : 0xD4E2E6) }
-    // Muted text keeps at least 4.5:1 on the light card; warning red is one
-    // shared value for every page instead of a pink dark variant per module.
-    var nsMuted: NSColor { color(light ? 0x5C6F74 : 0xB4C6CC) }
-    var nsAccent: NSColor { color(light ? 0x197460 : 0x8BEAD1) }
+    init(theme: LauncherTheme = .qingbiMist, opacity: Double = 0.70, light: Bool = false, appearance: LauncherAppearance = .system) {
+        self.theme = theme
+        self.opacity = opacity.isFinite ? min(0.90, max(0.50, opacity)) : 0.70
+        self.light = appearance.fixedLight ?? light
+        self.appearance = appearance == .system ? (light ? .light : .dark) : appearance
+    }
+
+    private func mixedWithPaper(_ hex: UInt32, amount: Double) -> NSColor {
+        func channel(_ shift: Int) -> Double {
+            let value = Double((hex >> shift) & 255) * amount
+            return (value + Double((swatch.paper >> shift) & 255) * (1 - amount)) / 255
+        }
+        return NSColor(srgbRed: channel(16), green: channel(8), blue: channel(0), alpha: 1)
+    }
+
+    var nsText: NSColor { color(swatch.ink) }
+    var nsSecondary: NSColor { mixedWithPaper(swatch.ink, amount: 0.82) }
+    var nsMuted: NSColor { mixedWithPaper(swatch.ink, amount: 0.70) }
+    var nsAccent: NSColor { color(swatch.accent) }
     var text: Color { Color(nsColor: nsText) }
     var secondary: Color { Color(nsColor: nsSecondary) }
     var muted: Color { Color(nsColor: nsMuted) }
     var accent: Color { Color(nsColor: nsAccent) }
-    var accentText: Color { light ? .white : token(0x103B32) }
+    var accentText: Color { token(swatch.onAccent) }
+    var download: Color { accent }
+    var upload: Color { token(swatch.companion) }
     var cool: Color { token(light ? 0x655CA8 : 0xC4BEFF) }
-    var success: Color { accent }
+    var success: Color { token(light ? 0x197460 : 0x8BEAD1) }
     var warning: Color { token(light ? 0x9E6113 : 0xFFDA93) }
     var critical: Color { token(light ? 0xBF3B37 : 0xF16C62) }
     var materialOpacity: Double { light ? 0.87 : 0.72 }
-    var surface: Color { token(light ? 0xFFFFFF : 0x091116, materialOpacity) }
-    var raised: Color { token(light ? 0xFFFFFF : 0x182127, light ? 0.95 : 0.78) }
+    var surface: Color { token(swatch.paper, materialOpacity) }
+    var raised: Color { token(swatch.paper, light ? 0.95 : 0.85) }
     var border: Color { token(0xFFFFFF, light ? 0.69 : 0.23) }
-    var line: Color { token(light ? 0x244D58 : 0xD4E2E6, light ? 0.12 : 0.16) }
-    var primary: Color { token(light ? 0x2866D7 : 0x83B4FF) }
-    var primaryText: Color { light ? .white : token(0x102644) }
-    var calendarSelection: Color { token(light ? 0xAFCDFB : 0x456A9D) }
-    var calendarSelectionText: Color { token(light ? 0x173964 : 0xF0F6FF) }
-    var calendarToday: Color { light ? token(0x225BBE) : primary }
+    var line: Color { token(swatch.ink, 0.16) }
+    var primary: Color { accent }
+    var primaryText: Color { accentText }
+    var calendarSelection: Color { accent }
+    var calendarSelectionText: Color { accentText }
+    var calendarToday: Color { accent }
     var overlay: Color { surface }
     var sidebar: Color { surface }
-    var chrome: Color { token(light ? 0xFFFFFF : 0x091116, light ? 0.10 : 0.24) }
+    var chrome: Color { token(swatch.paper, light ? 0.10 : 0.24) }
     var shell: Color { .clear }
     var navSelected: Color { accent.opacity(light ? 0.12 : 0.14) }
     var navBorder: Color { accent.opacity(light ? 0.24 : 0.32) }
     var soft: Color { accent.opacity(0.08) }
-    var control: Color { token(light ? 0xFFFFFF : 0xD4E2E6, light ? 0.66 : 0.07) }
-    var controlBorder: Color { token(light ? 0x50676D : 0xD4E2E6, light ? 0.24 : 0.22) }
-    var progressTrack: Color { token(light ? 0x3D7882 : 0x9EC6C1, light ? 0.12 : 0.13) }
-    /// Backing for text placed outside cards: page titles and footnotes.
-    var note: Color { token(light ? 0xFFFFFF : 0x091116, light ? 0.68 : 0.60) }
+    var control: Color { light ? token(swatch.paper, 0.66) : token(swatch.ink, 0.07) }
+    var controlBorder: Color { token(swatch.ink, light ? 0.24 : 0.22) }
+    var progressTrack: Color { accent.opacity(light ? 0.12 : 0.13) }
+    var note: Color { token(swatch.paper, light ? 0.77 : 0.78) }
     var noteBorder: Color { token(0xFFFFFF, light ? 0.62 : 0.14) }
     var shadow: Color { token(0x061014, light ? 0.04 : 0.12) }
     var highlight: Color { token(0xFFFFFF, light ? 0.16 : 0.08) }
+
+    func activityFill(level: Int) -> Color {
+        let fractions = [0.0, 0.18, 0.39, 0.70, 1.0]
+        return Color(nsColor: mixedWithPaper(swatch.accent, amount: fractions[min(4, max(0, level))]))
+    }
+
+    func activityText(level: Int) -> Color {
+        switch level {
+        case 4...: accentText
+        case 3: token(swatch.onHeatThree)
+        default: text
+        }
+    }
 
     struct MiniColors {
         let panel: Color
@@ -63,24 +101,15 @@ struct ThemePalette: Sendable {
     }
 
     func miniColors(for appearance: LauncherAppearance) -> MiniColors {
-        let colors: (panel: UInt32, card: UInt32, accent: UInt32)
-        switch appearance {
-        case .light:         colors = (0xACDFEA, 0xD9F1F5, 0x005368)
-        case .mistJade:      colors = (0xC3E2CA, 0xE0F0E2, 0x20553D)
-        case .peachDune:     colors = (0xF6CBB4, 0xFBE6DB, 0x7C3826)
-        case .dark:          colors = (0x413221, 0x2E261D, 0xFFD38A)
-        case .indigoTide:    colors = (0x273F68, 0x1D2C46, 0xAFD8FF)
-        case .amethystNight: colors = (0x49345D, 0x31243F, 0xE8C1FF)
-        case .system: return miniColors(for: light ? .light : .dark)
-        }
-        return MiniColors(panel: token(colors.panel), card: token(colors.card), accent: token(colors.accent))
+        let colors = Self.swatch(for: appearance == .system ? self.appearance : appearance)
+        return MiniColors(panel: token(colors.miniPanel), card: token(colors.miniCard), accent: token(colors.accent))
     }
 
     var surfaceGradient: LinearGradient {
         LinearGradient(stops: [
             .init(color: raised, location: 0),
             .init(color: surface, location: 0.70),
-            .init(color: token(light ? 0xF4FCFD : 0x091116, light ? 0.83 : 0.72), location: 1)
+            .init(color: token(swatch.paper, materialOpacity), location: 1)
         ], startPoint: .topLeading, endPoint: .bottomTrailing)
     }
     var navSelectedGradient: LinearGradient {
@@ -115,7 +144,7 @@ extension EnvironmentValues {
         get { self[WorkbenchBackgroundMotionKey.self] }
         set { self[WorkbenchBackgroundMotionKey.self] = newValue }
     }
-    var workbenchPalette: ThemePalette { ThemePalette(theme: workbenchTheme, opacity: workbenchOpacity, light: colorScheme == .light) }
+    var workbenchPalette: ThemePalette { ThemePalette(theme: workbenchTheme, opacity: workbenchOpacity, light: colorScheme == .light, appearance: workbenchAppearance) }
 }
 
 extension View {
@@ -140,7 +169,7 @@ private struct WorkbenchThemeEnvironmentModifier: ViewModifier {
             // SwiftUI tree. Keep the actual palette in sync with the preference.
             .environment(\.colorScheme, light ? .light : .dark)
             .preferredColorScheme(appearance == .system ? nil : light ? .light : .dark)
-            .tint(ThemePalette(theme: theme, opacity: opacity, light: light).accent)
+            .tint(ThemePalette(theme: theme, opacity: opacity, light: light, appearance: appearance).accent)
     }
 }
 

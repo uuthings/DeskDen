@@ -7,7 +7,7 @@ extension ThemePalette {
     func usageColor(forPercent percent: Double?) -> Color {
         switch UsageConsumptionLevel.classify(percent: percent) {
         case .unknown: muted
-        case .normal: accent
+        case .normal: success
         case .warning: warning
         case .critical: critical
         }

@@ -88,6 +88,17 @@ import SwiftUI
                     let resolved = choice == .system ? (light ? LauncherAppearance.light : .dark) : choice
                     let colors = Palette.workbenchPalette.miniColors(for: resolved)
                     let others = choices.filter { $0 != resolved }.map { Palette.workbenchPalette.miniColors(for: $0) }
+                    var environment = EnvironmentValues()
+                    environment.workbenchAppearance = choice
+                    environment.colorScheme = light ? .light : .dark
+                    let mainPalette = environment.workbenchPalette
+                    check(mainPalette.appearance == resolved && mainPalette.nsAccent == Palette.accent
+                          && NSColor(colors.accent) == NSColor(mainPalette.accent)
+                          && NSColor(mainPalette.download) != NSColor(mainPalette.upload),
+                          "\(choice.title) shares its resolved selection and transfer roles across SwiftUI, AppKit and Mini")
+                    let base = ThemePalette(light: light)
+                    check(mainPalette.success == base.success && mainPalette.warning == base.warning && mainPalette.critical == base.critical,
+                          "\(choice.title) preserves health colors independently of appearance")
                     // Sample the unobstructed header center, the interior of the first card,
                     // and the ink of the fixed fixture clock, independent of backing scale.
                     func pixel(_ x: CGFloat, _ y: CGFloat) -> NSColor? {
@@ -95,12 +106,20 @@ import SwiftUI
                     }
                     check(matches(pixel(0.50, 0.06), colors.panel, alternatives: others.map(\.panel)), "\(choice.title) panel has the selected tint")
                     check(matches(pixel(0.30, 0.36), colors.card, alternatives: others.map(\.card)), "\(choice.title) cards have the selected tint")
-                    let clock = (35..<68).flatMap { x in (8..<26).compactMap { y in pixel(CGFloat(x) / 748, CGFloat(y) / 292) } }
-                    let ink = clock.max { a, b in
-                        let difference = a.redComponent + a.greenComponent + a.blueComponent - b.redComponent - b.greenComponent - b.blueComponent
-                        return light ? difference > 0 : difference < 0
+                    // The page controls precede the clock on a paginated Mini.
+                    // Sample the time glyphs inside the actual date button.
+                    let dateButton = frame("mini-open-context-date", objects: accessibilityObjects(fixture.host), fixture: fixture)
+                    var accentPixels = 0
+                    if let dateButton {
+                        let clockWidth = min(34, dateButton.width)
+                        for x in Int(dateButton.minX)..<Int(dateButton.minX + clockWidth) {
+                            for y in Int(dateButton.midY - 8)..<Int(dateButton.midY + 8) {
+                                let sample = pixel(CGFloat(x) / fixture.surface.bounds.width, CGFloat(y) / fixture.surface.bounds.height)
+                                if matches(sample, colors.accent, alternatives: others.map(\.accent)) { accentPixels += 1 }
+                            }
+                        }
                     }
-                    check(matches(ink, colors.accent, alternatives: others.map(\.accent)), "\(choice.title) clock uses the selected accent")
+                    check(accentPixels >= 3, "\(choice.title) clock uses the selected accent")
                     if let output {
                         let name = choice == .system ? "system-\(light ? "light" : "dark")" : choice.rawValue
                         check(await fixture.savePNG(to: output.appendingPathComponent("mini-\(name).png")), "Mini background captured")
@@ -115,9 +134,9 @@ import SwiftUI
         }
         var records: [[String: Any]] = []
         let defaults = WorkbenchMiniCardID.defaultVisible
-        check(WorkbenchMiniLayout.size(cards: defaults, screenWidth: 1728, safeTop: 32, notchWidth: 220) == CGSize(width: 748, height: 292), "seven default cards naturally occupy three columns")
+        check(WorkbenchMiniLayout.size(cards: defaults, screenWidth: 1728, safeTop: 32, notchWidth: 220) == CGSize(width: 978, height: 292), "seven half-height cards naturally occupy four columns")
         let sourceCards: [WorkbenchMiniCardID] = [.provider(UUID()), .apiBalance(UUID())]
-        check(WorkbenchMiniLayout.size(cards: defaults + sourceCards, screenWidth: 1728, safeTop: 32, notchWidth: 220) == CGSize(width: 978, height: 292), "two connected services expand the default layout to four columns")
+        check(WorkbenchMiniLayout.size(cards: defaults + sourceCards, screenWidth: 1728, safeTop: 32, notchWidth: 220) == CGSize(width: 978, height: 292), "extra connected services paginate within four columns")
         for light in [false, true] {
             for width: CGFloat in [320, 518, 748, 978] {
                 for opacity in [0.5, 0.7, 0.9] {
@@ -145,7 +164,7 @@ import SwiftUI
                     check(header.count == 2 && header.allSatisfy { fixture.surface.bounds.insetBy(dx: -0.5, dy: -0.5).contains($0) && $0.maxY <= fixture.surface.contentTopInset-4 && (notch == 0 || !$0.intersects(camera)) }, "\(name): date, weather, and settings avoid the actual notch")
                     check(frame("mini-open-workbench", objects: objects, fixture: fixture) == nil, "\(name): obsolete workbench button is absent")
                     let capacity = max(1, Int((width - 68 + 10)/230))
-                    let pages = (3 + capacity - 1)/capacity
+                    let pages = (4 + capacity - 1)/capacity
                     var seen = Set<WorkbenchMiniCardID>()
                     for page in 0..<pages {
                         if page > 0 { check(press("mini-next-page", in: fixture.host), "\(name): next page is reachable"); await fixture.settle() }
@@ -155,7 +174,17 @@ import SwiftUI
                         }
                         seen.formUnion(frames.map(\.0))
                         let bounds = CGRect(x: 34, y: fixture.surface.contentTopInset, width: width-68, height: 236)
-                        check(!frames.isEmpty && frames.allSatisfy { bounds.insetBy(dx: -0.5, dy: -0.5).contains($0.1) && abs($0.1.width-220)<0.5 && abs($0.1.height-($0.0.span == 3 ? 113:72))<0.5 }, "\(name): cards retain 220 pt width and approved small/medium heights")
+                        let invalid = frames.filter { id, frame in
+                            !bounds.insetBy(dx: -0.5, dy: -0.5).contains(frame)
+                                || abs(frame.width - 220) >= 0.5 || abs(frame.height - (id.span == 3 ? 113 : 72)) >= 0.5
+                        }
+                        if !invalid.isEmpty { print("DETAIL \(name) page \(page + 1), bounds \(bounds), invalid card frames \(invalid)") }
+                        check(!frames.isEmpty && invalid.isEmpty, "\(name): cards retain 220 pt width and approved small/medium heights")
+                        if let resources = frames.first(where: { $0.0 == .capacity })?.1,
+                           let todo = frames.first(where: { $0.0 == .todo })?.1 {
+                            check(abs(resources.minX - todo.minX) < 0.5 && resources.minY < todo.minY &&
+                                  abs(resources.height - todo.height) < 0.5, "capacity and to-do share a column in equal halves")
+                        }
                         let overlap = frames.enumerated().contains { i, a in frames.dropFirst(i+1).contains { a.1.insetBy(dx: 0.5, dy: 0.5).intersects($0.1.insetBy(dx: 0.5, dy: 0.5)) } }
                         check(!overlap, "\(name): packed cards do not overlap")
                         records.append(["fixture":name,"page":page,"cards":frames.map { ["id":$0.0.rawValue,"frame":rectRecord($0.1)] }])
@@ -211,8 +240,13 @@ import SwiftUI
             } else if scenario == .fourColumns {
                 let values = accessibilityObjects(fixture.host)
                 let visible = defaults + fixture.availableCards.filter { $0.providerID != nil || $0.apiBalanceID != nil }
-                check(visible.count == 9 && visible.allSatisfy { frame("mini-card-" + $0.rawValue, objects: values, fixture: fixture) != nil }, "four-column Mini shows built-in cards and connected traffic/balance sources together")
-                check(frame("mini-next-page", objects: values, fixture: fixture) == nil, "four columns do not create unnecessary pagination")
+                let firstPage = visible.filter { frame("mini-card-" + $0.rawValue, objects: values, fixture: fixture) != nil }
+                check(firstPage.count == 8 && firstPage.contains(.cpu), "four columns show eight half cards including the CPU")
+                check(press("mini-next-page", in: fixture.host), "extra connected services expose a second page")
+                await fixture.settle()
+                let more = accessibilityObjects(fixture.host)
+                let secondPage = visible.filter { frame("mini-card-" + $0.rawValue, objects: more, fixture: fixture) != nil }
+                check(Set(firstPage + secondPage) == Set(visible), "all built-in and connected cards remain reachable")
                 let text = values.flatMap { [string("accessibilityLabel",$0),string("accessibilityValue",$0)] }.joined(separator:" ")
                 check(text.contains("5小时窗口：来源未提供") && text.contains("每周已用90%"), "a single-window quota keeps its real weekly reading with a compact source-availability explanation")
             } else if scenario == .thermalWarning || scenario == .thermalCritical {
@@ -234,8 +268,13 @@ import SwiftUI
             if let output { check(await fixture.savePNG(to: output.appendingPathComponent("mini-\(scenario.rawValue).png")), "\(scenario.rawValue): alternate state renders offscreen") }
             fixture.close()
         }
+        if let output, let data=try? JSONSerialization.data(withJSONObject:records,options:[.prettyPrinted,.sortedKeys]) {try? data.write(to:output.appendingPathComponent("mini-geometry.json"),options:.atomic)}
+        if CommandLine.arguments.contains("--offscreen-only") {
+            print("Mini offscreen layout: \(count) checks, \(failures) failures")
+            return (count, failures)
+        }
         let frontBefore = NSWorkspace.shared.frontmostApplication
-        let navigation = Fixture(width:748,safeTop:32,notchWidth:220,light:false,opacity:0.7,interactive:true)
+        let navigation = Fixture(width:978,safeTop:32,notchWidth:220,light:false,opacity:0.7,interactive:true)
         let mounted = await NativeUIFixtureWindow.prepare(window: navigation.window) {
             NativeUIFixtureWindow.hasAccessibilityElement("mini-configure", in: navigation.host)
         }
@@ -276,7 +315,6 @@ import SwiftUI
         await navigation.settle()
         check(!navigation.state.preferences.visibleCards.contains(.codex) && navigation.state.preferences.cardOrder.firstIndex(of: .claude)! < navigation.state.preferences.cardOrder.firstIndex(of: .codex)!, "save persists the reordered layout and hidden card together")
         navigation.close()
-        if let output, let data=try? JSONSerialization.data(withJSONObject:records,options:[.prettyPrinted,.sortedKeys]) {try? data.write(to:output.appendingPathComponent("mini-geometry.json"),options:.atomic)}
         print("Mini appearance checks: \(count) checks, \(failures) failures")
         return (count,failures)
     }
@@ -342,6 +380,7 @@ import SwiftUI
             let agenda=WorkbenchMiniAgendaData(event:nil,reminder:missing ? nil:.init(title:"整理下周计划",dateText:"10/26 · 09:00",note:nil),eventStatus:"日历未连接",reminderStatus:"暂无未完成待办")
             var device=WorkbenchMiniDeviceData()
             if !missing {
+                device.cpu="24%";device.cpuUser="18%";device.cpuSystem="6%";device.cpuFraction=0.24;device.cpuStatus=""
                 device.memoryStatus="";device.diskStatus="";device.networkStatus=""
                 device.memory="12.4 / 24 GB";device.memoryFraction=0.517;device.memoryPressure="压力低";device.memoryPressureState = .normal
                 device.disk="672 / 1,000 GB";device.diskFraction=0.672
