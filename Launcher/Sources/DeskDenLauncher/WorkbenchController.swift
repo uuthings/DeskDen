@@ -188,12 +188,14 @@ struct WorkbenchAuditEntry:Codable,Identifiable {
         }
         return true
     }
-    func openContextSettings() {
-        modals.prune()
-        guard !modals.isPresented, !usagePresentation.blocksNavigation, hostWindow?.attachedSheet == nil else {revealWindow?();return}
-        navigate(.overview)
-        guard route == .overview, !quitting else {return}
-        context.showWeather = true
+    func openMiniHeader(_ destination: WorkbenchMiniHeaderDestination) {
+        guard !context.showWeather, !context.showClock else { revealWindow?(); return }
+        switch destination {
+        case .home:
+            selectModule(.overview)
+        case .calendarCitySettings:
+            if selectModule(.calendar) { context.showWeather = true }
+        }
     }
     func openUsageOverview() {
         guard !modals.isPresented,!usagePresentation.blocksNavigation else {revealWindow?();return}
@@ -388,7 +390,7 @@ struct WorkbenchAuditEntry:Codable,Identifiable {
             .init(id:"device-traffic",title:"流量统计与预算",state:device.budget.enabled ? "预算已启用":"真实采集 · 预算关闭",detail:"网络速度与周期统计分离；按全部物理网络、Wi-Fi、有线分别记录。只计入DeskDen 运行期间的连续采样，间断不补齐；预算不执行限速或断网。",summary:"只记录DeskDen 运行期间的流量，间断不补；预算只提醒，不限速。"),
             .init(id:"device-temperature",title:"温度提醒",state:device.temperatureRule.enabled ? "规则已启用":"规则关闭",detail:"CPU/GPU 独立阈值、持续时间和恢复后的冷却去重；传感器缺失与休眠中断计时。系统通知：" + device.notificationPermission.title + "。",summary:"CPU 与 GPU 分别设阈值，持续超温才提醒。系统通知：" + device.notificationPermission.title + "。"),
             .init(id:"workbench-top-entry",title:"顶部入口",state:owner?.topEntryController?.preferences.enabled == true ? "已开启":"已关闭",detail:"鼠标在顶部刘海或屏幕中央短暂停留，直接进入工作台或显示真实快速信息；无需辅助功能权限。入口设置独立保存在本机，展开/收起尊重系统减少动态效果。",summary:"鼠标停在屏幕顶部时，显示简要信息或直接进入工作台。"),
-            .init(id:"calendar",title:"系统日历",state:accessTitle(calendar.calendarAccess),detail:"系统日程只读。当前加载 \(calendar.events.count) 条；不连接也可以使用本机提醒。",summary:"只读系统日程，当前 \(calendar.events.count) 条；不接入也能用本机提醒。"),
+            .init(id:"calendar",title:"系统日历",state:accessTitle(calendar.calendarAccess),detail:"可查看系统日程，并在可写日历中新建日程。当前加载 \(calendar.events.count) 条；不连接也可以使用本机提醒。",summary:"可查看与新建系统日程，当前 \(calendar.events.count) 条；不接入也能用本机提醒。"),
             .init(id:"reminders",title:"提醒事项",state:accessTitle(calendar.remindersAccess),detail:"本机 \(calendar.localReminders.count) 条，系统 \(calendar.systemReminders.count) 条；系统来源变更需要授权。",summary:"本机 \(calendar.localReminders.count) 条，系统 \(calendar.systemReminders.count) 条。"),
             .init(id:"notifications",title:"系统通知",state:device.notificationPermission.title,detail:"DeskDen 本机日历提醒、流量预算和温度提醒共用系统通知授权；不同模块保持独立通知标识，系统提醒事项由系统管理。",summary:"日历提醒、流量预算和温度提醒共用系统通知权限。"),
             .init(id:"codex",title:"Codex 额度",state:ai.configurations.first(where:{$0.provider.rawValue == "codex"})?.enabled == false ? "已关闭":ai.providerSummaries.first(where:{$0.provider.rawValue == "codex"})?.state.title ?? "无读数",detail:ai.providerSummaries.first(where:{$0.provider.rawValue == "codex"})?.detail ?? "未读取到计量元数据。"),

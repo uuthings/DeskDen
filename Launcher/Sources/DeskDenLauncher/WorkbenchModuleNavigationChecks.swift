@@ -60,6 +60,20 @@ import LauncherCore
             check(calendar.selectedDay == selectedDay && calendar.search == "preserve",
                   "calendar root entry preserves the chosen date and search")
 
+            model.openMiniHeader(.home)
+            check(model.route == .overview && !model.context.showWeather && !model.context.showClock,
+                  "the Mini date opens Home without presenting settings")
+            calendar.showSources = true
+            model.openMiniHeader(.calendarCitySettings)
+            check(model.route == .calendar && !calendar.showSources && model.context.showWeather,
+                  "the Mini weather opens the calendar root and requests the city picker")
+            model.openMiniHeader(.home)
+            check(model.route == .calendar && model.context.showWeather,
+                  "another Mini action preserves a city picker that is already open")
+            model.context.closeSettings()
+            check(model.route == .calendar && !model.context.showWeather,
+                  "closing city settings leaves the workbench on the calendar")
+
             for destination in [AIUsageDestination.provider(.codex), .sources, .history, .prices] {
                 model.navigate(.ai); ai.show(destination)
                 model.usagePresentation.selectedSourceID = UUID(); model.usagePresentation.selectedAPIID = UUID()

@@ -172,7 +172,10 @@ import LauncherCore
             let navigationBiometrics=VaultSyntheticBiometrics()
             let navigation=VaultModel(dataDirectory:directory.appendingPathComponent("category-navigation"),protectedDataAvailable:{true},biometrics:navigationBiometrics)
             check(await navigation.create(password:password,confirmation:password),"category navigation starts with an isolated encrypted vault")
-            navigation.newDocument();navigation.updateTitle("Alpha reference");navigation.updateBody("Synthetic category draft")
+            let createdID = navigation.newDocument()
+            check(createdID != nil && createdID == navigation.selectedID && navigation.selectedDocument?.effectiveCategoryID == "unclassified",
+                  "creating from all categories returns the selected unclassified text for immediate title editing")
+            navigation.updateTitle("Alpha reference");navigation.updateBody("Synthetic category draft")
             let alphaID=navigation.selectedID!
             check(navigation.addCategory("Empty group"),"category navigation can create an empty group")
             let emptyGroup=navigation.categories.last!
@@ -209,8 +212,9 @@ import LauncherCore
             try FileManager.default.createDirectory(at:navigation.vaultDataURL,withIntermediateDirectories:false)
             check(!navigation.selectCategory("work") && navigation.categoryFilter == "all" && navigation.selectedID == alphaID && navigation.hasPendingSave,
                   "a real encrypted-write failure blocks category switching and retains the pending draft")
-            navigation.selectDocument(workID);let countBeforeRejectedCreate=navigation.documents.count;navigation.newDocument()
-            check(navigation.selectedID == alphaID && navigation.documents.count == countBeforeRejectedCreate && navigation.selectedDocument?.body.contains("retained") == true,
+            navigation.selectDocument(workID);let countBeforeRejectedCreate=navigation.documents.count
+            let rejectedCreation = navigation.newDocument()
+            check(rejectedCreation == nil && navigation.selectedID == alphaID && navigation.documents.count == countBeforeRejectedCreate && navigation.selectedDocument?.body.contains("retained") == true,
                   "failed saving also blocks switching documents and creating a replacement selection")
             let categoriesBeforeRejectedDelete=navigation.categories
             navigation.moveSelected(to:"work")

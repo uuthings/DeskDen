@@ -322,12 +322,14 @@ private enum VaultHintFailure:LocalizedError {
             return true
         } catch { errorMessage="更改尚未应用：\(error.localizedDescription)"; return false }
     }
-    func newDocument() {
-        guard isUnlocked,!busy,flush() else {return}
+    @discardableResult func newDocument() -> UUID? {
+        guard isUnlocked,!busy,flush() else {return nil}
         var next=documents,document=PrivateDocument(title:"")
         document.categoryID=categoryFilter == "all" ? "unclassified":categoryFilter
         next.insert(document,at:0)
-        if accept(next) { selectedID=document.id }
+        guard accept(next) else {return nil}
+        selectedID=document.id
+        return document.id
     }
     func selectDocument(_ id:UUID) {
         guard isUnlocked,!busy,let document=documents.first(where:{$0.id == id}),flush() else {return}
@@ -354,7 +356,8 @@ private enum VaultHintFailure:LocalizedError {
     var categoryOptions:[(String,String)] {[("unclassified","未分类")]+categories.map{($0.id,$0.name)}}
     func moveSelected(to categoryID:String) {
         guard categoryID == "unclassified" || categories.contains(where:{$0.id == categoryID}),
-              let index=documents.firstIndex(where:{$0.id == selectedID}),flush() else {return}
+              let index=documents.firstIndex(where:{$0.id == selectedID}),
+              documents[index].effectiveCategoryID != categoryID,flush() else {return}
         var next=documents;next[index].categoryID=categoryID;next[index].category = .unclassified;next[index].updatedAt=Date()
         if accept(next),categoryFilter != "all" {categoryFilter=categoryID}
     }

@@ -157,7 +157,7 @@ struct WorkbenchHomeCalendar: View {
                 Button("查看") { model.selectDay(selection); navigate(.calendar) }
                     .font(.system(size: 11)).buttonStyle(WBQuietButtonStyle())
                     .accessibilityLabel("查看当天全部安排")
-                Button { model.selectDay(selection); model.openNewReminder() } label: {
+                Button { model.openNewReminder(on: selection) } label: {
                     Image(systemName: "plus").font(.system(size: 11))
                 }.buttonStyle(WBIconButtonStyle(size: 26)).disabled(model.storageError != nil)
                     .accessibilityLabel("为选中日期新建待办")
@@ -214,7 +214,7 @@ struct WorkbenchHomeReminders: View {
                     .background(palette.accent.opacity(0.08), in: RoundedRectangle(cornerRadius: 5))
                     .help("全部未完成待办，包含逾期与无期限；近期日程另以日历图标显示。")
                 Spacer(minLength: 4)
-                Button { model.selectDay(Date()); model.openNewReminder() } label: { Image(systemName: "plus") }
+                Button { model.openNewReminder(on: nil) } label: { Image(systemName: "plus") }
                     .buttonStyle(WBIconButtonStyle(size: 28)).disabled(model.storageError != nil)
                     .accessibilityLabel("新建待办").accessibilityIdentifier("fc.home.reminders.add")
             }.frame(height: 28).accessibilityElement(children: .contain)

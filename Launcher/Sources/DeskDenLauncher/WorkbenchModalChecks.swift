@@ -302,7 +302,12 @@ private struct ModalLifecycleEditor:View {
             check(false, "synthetic vault creates and enables fixture Touch ID")
             return (count, failures)
         }
-        model.showProtection()
+        let categoryName = "长分类名称" + String(repeating: "示例", count: 10)
+        guard model.newDocument() != nil, model.addCategory(categoryName), let categoryID = model.categories.last?.id else {
+            check(false, "creates isolated text and a long category for the editor toolbar")
+            return (count, failures)
+        }
+        model.updateTitle(String(repeating: "带有较长标题的合成私密文本", count: 8))
 
         let sizes = [CGSize(width: 960, height: 720), CGSize(width: 1120, height: 758), CGSize(width: 1728, height: 993)]
         for light in [true, false] {
@@ -325,6 +330,31 @@ private struct ModalLifecycleEditor:View {
                 let label = "\(Int(size.width))x\(Int(size.height))-\(appearance)"
                 window.setContentSize(size)
                 host.setFrameSize(size)
+                model.closeProtection()
+                model.moveSelected(to: "unclassified")
+                _ = await captureNative(host)
+                func categoryButton() -> WBPopUpButton? {
+                    descendants(host).compactMap { $0 as? WBPopUpButton }.first { $0.accessibilityLabel() == "文本分类" }
+                }
+                check(categoryButton().map { abs($0.bounds.width - 32) <= 1 && $0.titleOfSelectedItem == "未分类" } == true,
+                      "\(label): an unclassified text has an icon-sized category selector")
+                model.moveSelected(to: categoryID)
+                let editor = await captureNative(host)
+                let title = descendants(host).compactMap { $0 as? NSTextField }.first { $0.placeholderString == "未命名文本" }
+                if let picker = categoryButton(), let title {
+                    let pickerRect = picker.convert(picker.bounds, to: host)
+                    let titleRect = title.convert(title.bounds, to: host)
+                    check(titleRect.maxX <= pickerRect.minX && abs(titleRect.midY - pickerRect.midY) <= 3
+                          && pickerRect.width > 32 && pickerRect.width <= 145 && host.bounds.contains(pickerRect)
+                          && picker.toolTip?.contains(categoryName) == true && picker.titleOfSelectedItem == categoryName,
+                          "\(label): the named category stays on the editable title row with its complete name available")
+                } else {
+                    check(false, "\(label): the production title and category controls mount in the unlocked editor")
+                }
+                if let output, let editor {
+                    try? editor.write(to: output.appendingPathComponent("vault-editor-\(label).png"), options: .atomic)
+                }
+                model.showProtection()
                 let settings = await captureNative(host)
                 check(host.bounds.size == size, "\(label): the offscreen host uses the requested viewport")
                 let selector = descendants(host).compactMap { $0 as? WBPopUpButton }

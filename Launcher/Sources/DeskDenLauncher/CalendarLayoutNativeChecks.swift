@@ -64,14 +64,26 @@ import LauncherCore
             _ = await settle(window) { frame("fc.calendar.new", in: host) != nil }
             try? await Task.sleep(for: .milliseconds(200))
             check(click("fc.calendar.new", in: host, window: window), "calendar new button accepts a pointer click")
-            check(await settle(window) { window.childWindows?.contains(where: { $0 is WBContentPopup && $0.isVisible }) == true },
-                  "calendar new button presents its visible creation menu")
-            for popup in window.childWindows ?? [] where popup is WBContentPopup { popup.close() }
-            try? await Task.sleep(for: .milliseconds(200))
-            check(click("fc.calendar.new", in: host, window: window), "calendar creation menu accepts a second click after the page settles")
-            check(await settle(window) { window.childWindows?.contains(where: { $0 is WBContentPopup && $0.isVisible }) == true },
-                  "calendar creation menu reopens without an unrelated model refresh")
-            for popup in window.childWindows ?? [] where popup is WBContentPopup { popup.close() }
+            check(await settle(window) {
+                calendar.editor?.deadlineMode == ReminderDeadlineMode.none && frame("fc.calendar.editor.kind.1", in: host) != nil
+            }, "calendar New opens the task editor directly with no deadline")
+            check(calendar.editor?.item.calendarID == "fixture-list" && system.permissionRequests == 0,
+                  "a connected writable reminder list is selected without requesting calendar access")
+            calendar.cancelEditor()
+            _ = await settle(window) { !model.modals.isPresented }
+            check(press("fc.calendar.empty.add-action", in: host), "the selected day opens its task editor")
+            check(await settle(window) {
+                guard let date = calendar.editor?.item.due?.date else { return false }
+                return calendar.displayCalendar.isDate(date, inSameDayAs: calendar.selectedDay)
+            }, "adding from the selected day preselects that civil date")
+            calendar.cancelEditor()
+            _ = await settle(window) { !model.modals.isPresented }
+            check(press("fc.calendar.pending.add", in: host), "the long-term card offers direct creation")
+            check(await settle(window) {
+                calendar.editor?.deadlineMode == ReminderDeadlineMode.none && frame("fc.calendar.editor.title", in: host) != nil
+            }, "the long-term card always opens an undated task")
+            calendar.cancelEditor()
+            _ = await settle(window) { !model.modals.isPresented }
             let display = calendar.displayCalendar
             func civil(_ year: Int, _ month: Int, _ day: Int) -> Date {
                 display.date(from: DateComponents(year: year, month: month, day: day, hour: 12))!
@@ -219,17 +231,29 @@ import LauncherCore
             // Permissions are rejected by the fixture provider; Settings URLs
             // are captured rather than opening or changing system preferences.
             await calendar.disconnect(reminders:false);await calendar.disconnect(reminders:true)
-            system.calendarAccess = .denied;system.remindersAccess = .denied
+            system.calendarAccess = .notDetermined;system.remindersAccess = .denied
             await calendar.refresh();calendar.showSources=false
             _ = await settle(window) {frame("fc.calendar.new",in:host) != nil}
-            check(click("fc.calendar.new",in:host,window:window),"disconnected New accepts a pointer click")
-            check(await settle(window) {frame("fc.calendar.create.connect",in:host) != nil},
-                  "disconnected New presents the calendar permission explanation")
-            check(system.permissionRequests == 0,"showing the explanation does not request permission until confirmed")
-            check(press("fc.calendar.create.connect",in:host),"New permission action accepts confirmation")
-            check(await settle(window) {frame("fc.calendar.permission.settings.calendar",in:host) != nil},
-                  "denied New permission shows the calendar settings action instead of doing nothing")
-            calendar.errorMessage=nil;model.modals.clear();calendar.openSources()
+            check(click("fc.calendar.new", in: host, window: window), "disconnected New accepts a pointer click")
+            check(await settle(window) {
+                calendar.editor?.item.origin == .local && frame("fc.calendar.editor.title", in: host) != nil
+            }, "disconnected New offers a local task without a permission dialog")
+            let title = "新增事项授权草稿"
+            check(await enterTitle(title, in: host, window: window), "the task title accepts native text input")
+            check(press("fc.calendar.editor.kind.1", in: host), "the same editor can switch to an event")
+            check(await settle(window) { frame("fc.calendar.event.connect", in: host) != nil } && system.permissionRequests == 0,
+                  "event mode offers connection without requesting permission automatically")
+            check(press("fc.calendar.event.connect", in: host), "the event connection accepts an explicit request")
+            check(await settle(window) {
+                frame("fc.calendar.event.settings", in: host) != nil && text("fc.calendar.editor.title", in: host).contains(title)
+            }, "denied event access keeps the entered title and exposes the privacy action within the form")
+            check(press("fc.calendar.editor.kind.0", in: host), "a denied event can switch back to a task")
+            _ = await settle(window) { frame("fc.calendar.editor.deadline-mode", in: host) != nil }
+            check(press("fc.calendar.editor.save", in: host), "the local task can be saved with calendar access denied")
+            check(await settle(window) {
+                calendar.editor == nil && text("fc.calendar.pendingReminders", in: host).contains(title)
+            }, "the undated draft survives denial and appears in long-term tasks")
+            calendar.openSources()
             check(await settle(window) {frame("calendar-source-system-events",in:host) != nil},
                   "source management mounts its actual calendar permission switch")
             for target in CalendarPermissionTarget.allCases {
@@ -252,6 +276,46 @@ import LauncherCore
             check(system.permissionRequests == 3 && system.writes == 0 && openedSettings.count == 2
                   && notifier.permissionRequests == 0 && notifier.nonemptyDeliveries == 0,
                   "permission UI checks use only three synthetic requests and intercepted Settings links")
+
+            calendar.showSources = false
+            system.calendarAccess = .granted
+            await calendar.connect(reminders: false)
+            _ = await settle(window) { frame("fc.calendar.new", in: host) != nil }
+            for light in [true, false] {
+                model.changeAppearance(light ? .light : .dark)
+                for (width, height) in [(1120, 758), (960, 720), (1728, 993)] {
+                    window.setContentSize(.init(width: CGFloat(width), height: CGFloat(height)))
+                    _ = await settle(window) { geometryFits(host) }
+                    _ = press("fc.calendar.new", in: host)
+                    _ = await settle(window) { frame("fc.calendar.editor.kind.1", in: host) != nil }
+                    _ = press("fc.calendar.editor.kind.1", in: host)
+                    let fits = await settle(window) {
+                        guard let title = frame("fc.calendar.editor.title", in: host),
+                              let action = frame("fc.calendar.editor.save", in: host),
+                              let picker = frame("fc.calendar.event.destination", in: host) else { return false }
+                        let content = window.convertToScreen(host.convert(host.bounds, to: nil))
+                        return [title, action, picker].allSatisfy(content.contains)
+                    }
+                    check(fits, "event title, destination and save fit in \(width)×\(height), light=\(light)")
+                    try NativeUIFixtureAccessibility.saveView(host, name: "calendar-event-\(width)x\(height)-\(light ? "light" : "dark").png")
+                    calendar.cancelEditor()
+                    _ = await settle(window) { !model.modals.isPresented }
+                }
+            }
+
+            _ = press("fc.calendar.new", in: host)
+            _ = await settle(window) { frame("fc.calendar.editor.kind.1", in: host) != nil }
+            _ = press("fc.calendar.editor.kind.1", in: host)
+            _ = await settle(window) { frame("fc.calendar.event.destination", in: host) != nil }
+            let eventTitle = "隔离表单创建的日程"
+            check(await enterTitle(eventTitle, in: host, window: window), "the event editor accepts the event title")
+            check(press("fc.calendar.event.all-day", in: host), "the event editor exposes its all-day control")
+            check(press("fc.calendar.editor.save", in: host), "saving the event uses the form submission control")
+            check(await settle(window) {
+                calendar.editor == nil && text("fc.calendar.selectedAgenda", in: host).contains(eventTitle)
+            } && system.eventsValue.filter { $0.title == eventTitle && $0.isAllDay }.count == 1,
+                  "saving adds exactly one event in the fake calendar and displays it on its selected day")
+
         } catch { check(false, "calendar layout fixture: \(error.localizedDescription)") }
         return (count, failures)
     }
@@ -282,6 +346,14 @@ import LauncherCore
     private static func click(_ id: String, in host: NSView, window: NSWindow) -> Bool {
         guard let rect = frame(id, in: host) else { return false }
         return NativeUIFixtureWindow.click(atScreenPoint: CGPoint(x: rect.midX, y: rect.midY), in: window)
+    }
+    private static func enterTitle(_ title: String, in host: NSView, window: NSWindow) async -> Bool {
+        guard click("fc.calendar.editor.title", in: host, window: window),
+              await settle(window, until: { (window.firstResponder as? NSTextView)?.isFieldEditor == true }),
+              let editor = window.firstResponder as? NSTextView else { return false }
+        editor.selectAll(nil)
+        editor.insertText(title, replacementRange: editor.selectedRange())
+        return editor.string == title
     }
     private static func press(_ id:String,in host:NSView)->Bool {
         let selector=NSSelectorFromString("accessibilityPerformPress")
@@ -353,9 +425,25 @@ import LauncherCore
     var failEvents = false
     var eventsValue: [CalendarEventItem] = [], remindersValue: [ReminderItem] = []
     func access(reminders: Bool) -> CalendarAccess { reminders ? remindersAccess:calendarAccess }
-    func requestAccess(reminders: Bool) async throws -> Bool { permissionRequests += 1; return access(reminders:reminders) == .granted }
+    func requestAccess(reminders: Bool) async throws -> Bool {
+        permissionRequests += 1
+        if !reminders && calendarAccess == .notDetermined { calendarAccess = .denied }
+        return access(reminders: reminders) == .granted
+    }
     var sourceValues:[CalendarSourceDescriptor]=[.init(id: "fixture-calendar", title: "隔离日历")]
     func calendarSources() -> [CalendarSourceDescriptor] { sourceValues }
+    func writableEventCalendars() -> [CalendarSourceDescriptor] { sourceValues.filter { $0.id == "fixture-calendar" } }
+    func createEvent(_ item: CalendarEventItem, in calendar: Calendar) throws -> CalendarEventItem {
+        guard let target = writableEventCalendars().first(where: { $0.id == item.calendarID }) else {
+            throw ReminderError.unavailable("Fixture calendar is read-only")
+        }
+        writes += 1
+        var saved = item
+        saved.id = UUID().uuidString
+        saved.calendarName = target.title
+        eventsValue.append(saved)
+        return saved
+    }
     func events(in interval: DateInterval) throws -> [CalendarEventItem] {
         if failEvents { throw ReminderError.unavailable("Isolated calendar read failure") }
         return eventsValue.filter { $0.start < interval.end && $0.end > interval.start }

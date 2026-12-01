@@ -59,12 +59,18 @@ enum WorkbenchStyle {
     static let cardRadius: CGFloat = 15
 }
 
+enum WBSelectTrigger {
+    case standard
+    case symbol(String, showsValue: Bool)
+}
+
 /// Native popup semantics with our shared 32-point trigger. SwiftUI Menu can replace
 /// its custom label on macOS, so the visible surface is drawn by WBPopUpButton.
 struct WBSelect<Value: Hashable>: NSViewRepresentable {
     let title: String
     @Binding var selection: Value
     let options: [(value: Value, title: String)]
+    let trigger: WBSelectTrigger
     @Environment(\.isEnabled) private var enabled
     @Environment(\.workbenchTheme) private var theme
     @Environment(\.workbenchAppearance) private var artwork
@@ -73,8 +79,10 @@ struct WBSelect<Value: Hashable>: NSViewRepresentable {
     @Environment(\.workbenchControlBorders) private var showsBorder
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    init(_ title: String, selection: Binding<Value>, options: [(value: Value, title: String)]) {
+    init(_ title: String, selection: Binding<Value>, options: [(value: Value, title: String)],
+         trigger: WBSelectTrigger = .standard) {
         self.title = title; self._selection = selection; self.options = options
+        self.trigger = trigger
     }
 
     func makeCoordinator() -> Coordinator { Coordinator(selection: $selection) }
@@ -102,7 +110,11 @@ struct WBSelect<Value: Hashable>: NSViewRepresentable {
         let values: [Value?] = (hasPrompt ? [nil] : []) + options.map { Optional($0.value) }
         if context.coordinator.rowValues != values || button.itemTitles != titles {
             button.removeAllItems()
-            button.addItems(withTitles: titles)
+            // NSPopUpButton deduplicates titles. Calendar destinations use
+            // distinct IDs even when two accounts or lists have the same name.
+            for title in titles {
+                button.menu?.addItem(withTitle: title, action: nil, keyEquivalent: "")
+            }
             context.coordinator.rowValues = values
         }
         let selectedRow = selectionIndex.map { $0 + (hasPrompt ? 1 : 0) } ?? 0
@@ -118,13 +130,23 @@ struct WBSelect<Value: Hashable>: NSViewRepresentable {
         button.artwork = artwork
         button.showsBorder = showsBorder
         button.reduceMotion = reduceMotion
+        button.trigger = trigger
         button.setAccessibilityLabel(title)
         button.setAccessibilityValue(selectionIndex.map { options[$0].title } ?? "未选择")
         button.toolTip = title
+        if case .symbol = trigger, let selectionIndex {
+            button.toolTip = "\(title) · \(options[selectionIndex].title)"
+        }
         button.needsDisplay = true
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: WBPopUpButton, context: Context) -> CGSize? {
+        if case .symbol(_, let showsValue) = trigger {
+            let value = options.first { $0.value == selection }?.title ?? title
+            let textWidth = (value as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 12)]).width
+            let width = showsValue ? min(144, 38 + ceil(textWidth)) : WBControlMetrics.regularHeight
+            return CGSize(width: min(proposal.width ?? width, width), height: WBControlMetrics.regularHeight)
+        }
         let naturalWidth = max(120, nsView.cell?.cellSize.width ?? 160)
         return CGSize(width: proposal.width ?? naturalWidth, height: WBControlMetrics.regularHeight)
     }
@@ -150,7 +172,7 @@ class WBPopUpButton: ClickablePopUpButton {
     private var choicePanel: WBChoicePopup?
     weak var choiceReturnTarget: NSView?
     var choiceListFrame: NSRect? { choicePanel?.isVisible == true ? choicePanel?.frame : nil }
-    override func mouseDown(with event: NSEvent) { openChoiceList() }
+    override func mouseDown(with event: NSEvent) { showsKeyboardFocus = false; openChoiceList() }
     override func performClick(_ sender: Any?) { openChoiceList() }
     override func keyDown(with event: NSEvent) {
         if [49, 36, 76, 125, 126].contains(event.keyCode) { openChoiceList() } else { super.keyDown(with: event) }
@@ -172,8 +194,10 @@ class WBPopUpButton: ClickablePopUpButton {
         didSet { choicePanel?.refreshPalette() }
     }
     var showsBorder = true
+    var trigger: WBSelectTrigger = .standard
     var reduceMotion = false
     private var hovering = false
+    private var showsKeyboardFocus = false
     private var hoverArea: NSTrackingArea?
     private var feedbackOpacity: CGFloat = 0
     private var feedbackTask: Task<Void, Never>?
@@ -190,7 +214,10 @@ class WBPopUpButton: ClickablePopUpButton {
     override func mouseExited(with event: NSEvent) { hovering = false; updateFeedback() }
     override func highlight(_ flag: Bool) { super.highlight(flag); updateFeedback() }
     override func becomeFirstResponder() -> Bool {
-        let accepted = super.becomeFirstResponder(); needsDisplay = true; return accepted
+        let accepted = super.becomeFirstResponder()
+        showsKeyboardFocus = accepted && NSApp.currentEvent?.type == .keyDown
+        needsDisplay = true
+        return accepted
     }
     override func resignFirstResponder() -> Bool {
         let accepted = super.resignFirstResponder(); needsDisplay = true; return accepted
@@ -229,6 +256,20 @@ class WBPopUpButton: ClickablePopUpButton {
             path.lineWidth = 1; path.stroke()
         }
         let color = palette.nsText.withAlphaComponent(isEnabled ? 1 : 0.4)
+        if case .symbol(let name, let showsValue) = trigger {
+            let symbolX = showsValue ? 8 : (bounds.width - 14) / 2
+            drawSymbol(name, in: NSRect(x: symbolX, y: (bounds.height - 14) / 2, width: 14, height: 14), color: color)
+            if showsValue {
+                drawText(titleOfSelectedItem ?? "", in: NSRect(x: 28, y: (bounds.height - 16) / 2,
+                    width: max(0, bounds.width - 36), height: 16), size: 12, color: color)
+            }
+            if showsKeyboardFocus && window?.firstResponder === self {
+                palette.nsAccent.setStroke()
+                let focus = NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: 7, yRadius: 7)
+                focus.lineWidth = 2; focus.stroke()
+            }
+            return
+        }
         drawText(titleOfSelectedItem ?? "", in: NSRect(x: 10, y: (bounds.height - 16) / 2, width: bounds.width - 34, height: 16), size: 12, color: color)
         drawSymbol("chevron.down", in: NSRect(x: bounds.width - 20, y: (bounds.height - 10) / 2, width: 10, height: 10), color: color.withAlphaComponent(isEnabled ? 0.7 : 0.35))
     }

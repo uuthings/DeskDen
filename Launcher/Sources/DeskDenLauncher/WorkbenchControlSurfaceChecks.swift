@@ -29,6 +29,14 @@ import LauncherCore
         let select = nativeSelect(host)
         check(regular != nil && compact != nil && select != nil,
               "hidden production button and select surfaces mount")
+        if let select, select.numberOfItems == 3 {
+            select.selectItem(at: 2)
+            _ = select.sendAction(select.action, to: select.target)
+            check(state.selection == 2, "equal display names retain independent destination IDs")
+            state.selection = 0
+        } else {
+            check(false, "all destination IDs are represented, including equal display names")
+        }
         check(regular.map { abs($0.bounds.height - 32) < 0.5 } == true
               && select.map { abs($0.bounds.height - 32) < 0.5 } == true,
               "regular buttons and dropdowns have matching 32-point geometry")
@@ -219,7 +227,7 @@ private struct ControlSurfaceFixture: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Button("管理分类") {}.buttonStyle(WBButtonStyle()).background(ControlSurfaceProbe(name: "regular"))
-                WBSelect("全部分类", selection: $state.selection, options: [(0, "全部分类"), (1, "订阅")]).frame(width: 164)
+                WBSelect("全部分类", selection: $state.selection, options: [(0, "全部分类"), (1, "订阅"), (2, "订阅")]).frame(width: 164)
                 Button("返回") {}.buttonStyle(WBButtonStyle(compact: true)).background(ControlSurfaceProbe(name: "compact"))
             }
             HStack {

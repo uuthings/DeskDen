@@ -610,16 +610,26 @@ import LauncherCore
             check(!controller.isQuickSummaryVisible && ordinary.isVisible && workbench.presentationWindow === ordinary
                   && ordinary.frame == expectedOrdinaryFrame && ordinary.contentView === originalContent && NSApp.activationPolicy() == .regular,
                   "expanding Mini restores the same positioned ordinary window, content and Dock target")
-            check(model.route == .overview && model.context.showWeather && model.modals.isPresented,
-                  "Mini context navigation opens the homepage city dialog in the canonical workbench")
+            check(model.route == .overview && !model.context.showWeather && !model.modals.isPresented,
+                  "the Mini date opens Home without a city dialog")
+            model.closeWindow?(); await waitUntil { !ordinary.isVisible }
+            poll(outside, at: 19.3); poll(top, at: 19.4); poll(top, at: 19.7)
+            await settle()
+            let weatherHost = NSApp.windows.first { $0.windowNumber == controller.islandWindowNumber }?.contentView
+            check(weatherHost.map { press("mini-open-context-weather", in: $0) } == true,
+                  "the real Mini weather header responds before a city is configured")
+            await settle()
+            check(ordinary.isVisible && model.route == .calendar && model.context.showWeather && model.modals.isPresented,
+                  "the Mini weather header opens the city picker on Calendar & Reminders")
             let contextModalID = model.modals.top?.id
-            model.openContextSettings(); await settle()
-            check(model.modals.top?.id == contextModalID && model.modals.presentations.count == 1,
-                  "repeated context navigation retains the existing dialog and its draft")
+            model.openMiniHeader(.calendarCitySettings); model.openMiniHeader(.home); await settle()
+            check(model.route == .calendar && model.modals.top?.id == contextModalID && model.modals.presentations.count == 1,
+                  "repeated Mini header navigation preserves the current city draft and its calendar page")
             model.context.closeSettings(); await settle()
+            check(model.route == .calendar && !model.modals.isPresented, "closing the city picker leaves Calendar & Reminders open")
             model.closeWindow?(); await waitUntil { !ordinary.isVisible }
             controller.setEnabled(false)
-            poll(outside, at: 19); poll(top, at: 20); poll(top, at: 20.4)
+            poll(outside, at: 19.8); poll(top, at: 20); poll(top, at: 20.4)
             check(!controller.isQuickSummaryVisible && workbench.presentationWindow?.isVisible != true,
                   "disabled top entry does not reveal either native surface")
             controller.setEnabled(true); controller.stop()

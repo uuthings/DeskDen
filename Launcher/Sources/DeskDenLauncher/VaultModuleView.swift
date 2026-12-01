@@ -31,7 +31,6 @@ struct VaultModuleView:View {
                         Button{model.showProtection()}label:{Label("保护与备份",systemImage:"checkmark.shield")}.buttonStyle(WBButtonStyle())
                             .accessibilityIdentifier("fc.vault.protection.open")
                         Button{model.lock(reason:"已手动锁定")}label:{Label("锁定",systemImage:"lock")}.buttonStyle(WBButtonStyle())
-                        Button{model.newDocument()}label:{Label("新建",systemImage:"plus")}.buttonStyle(WBButtonStyle(primary:true))
                     }
                 }
                 if model.hasPendingSave && !model.isUnlocked {
@@ -311,6 +310,8 @@ private struct VaultUnlockedView:View {
     @State private var deletion:VaultDeletionTarget?
     @State private var query=""
     @State private var showCategories=false
+    @State private var newTitleFocusID: UUID?
+    @FocusState private var titleFocused: Bool
     @Environment(\.workbenchPalette) private var palette
     var panelHeight:CGFloat=575
     private var filtered:[PrivateDocument] {model.visibleDocuments(matching:query)}
@@ -335,7 +336,16 @@ private struct VaultUnlockedView:View {
     }
     private var sidebar:some View {
         VStack(spacing:12) {
-            HStack(spacing:7){Image(systemName:"magnifyingglass").foregroundStyle(palette.muted);TextField("搜索标题",text:$query).textFieldStyle(.plain)}.modifier(WBFieldSurface())
+            HStack(spacing: 8) {
+                HStack(spacing: 7) {
+                    Image(systemName: "magnifyingglass").foregroundStyle(palette.muted)
+                    TextField("搜索标题", text: $query).textFieldStyle(.plain)
+                }.modifier(WBFieldSurface())
+                Button(action: createText) { Image(systemName: "plus") }
+                    .buttonStyle(WBIconButtonStyle(size: 32))
+                    .help("新建文本").accessibilityLabel("新建文本")
+                    .accessibilityIdentifier("fc.vault.text.new").disabled(model.busy)
+            }
             HStack(spacing:6){
                 WBSelect("筛选分类",selection:Binding(get:{model.categoryFilter},set:{_ = model.selectCategory($0,matching:query)}),options:[("all","全部分类")]+model.categoryOptions)
                 Button{showCategories=true;model.recordActivity()}label:{Label("管理分类",systemImage:"folder.badge.gearshape")}
@@ -358,8 +368,27 @@ private struct VaultUnlockedView:View {
     @ViewBuilder private var editor:some View {
         if let document=model.selectedDocument {
             VStack(alignment:.leading,spacing:0) {
-                HStack(spacing:8){TextField("未命名文本",text:Binding(get:{model.selectedDocument?.title ?? ""},set:model.updateTitle)).textFieldStyle(.plain).font(.system(size:17,weight:.medium)).frame(height:32);Button{deletion=VaultDeletionTarget(id:document.id,title:document.title);model.recordActivity()}label:{Image(systemName:"trash")}.buttonStyle(WBIconButtonStyle(size:28,danger:true)).accessibilityLabel("删除文本")}
-                HStack(spacing:10){Text("分类").font(.system(size:11)).foregroundStyle(palette.muted);WBSelect("文本分类",selection:Binding(get:{model.selectedDocument?.effectiveCategoryID ?? "unclassified"},set:model.moveSelected),options:model.categoryOptions).frame(width:164);Spacer()}.padding(.top,10).padding(.bottom,10)
+                HStack(spacing: 8) {
+                    TextField("未命名文本", text: Binding(get: { model.selectedDocument?.title ?? "" }, set: model.updateTitle))
+                        .textFieldStyle(.plain).font(.system(size: 17, weight: .medium))
+                        .frame(minWidth: 0, maxWidth: .infinity, minHeight: 32, maxHeight: 32, alignment: .leading)
+                        .focused($titleFocused)
+                        .onChange(of: newTitleFocusID, initial: true) { _, target in
+                            guard target == document.id else { return }
+                            titleFocused = true
+                            newTitleFocusID = nil
+                        }
+                    WBSelect("文本分类", selection: Binding(get: { model.selectedDocument?.effectiveCategoryID ?? "unclassified" },
+                        set: model.moveSelected), options: model.categoryOptions,
+                        trigger: .symbol("folder", showsValue: document.effectiveCategoryID != "unclassified"))
+                        .fixedSize().disabled(model.busy)
+                    Button {
+                        deletion = VaultDeletionTarget(id: document.id, title: document.title)
+                        model.recordActivity()
+                    } label: { Image(systemName: "trash") }
+                        .buttonStyle(WBIconButtonStyle(size: 28, danger: true))
+                        .help("删除文本").accessibilityLabel("删除文本")
+                }.padding(.bottom, 8)
                 VaultFormattingToolbar(controller:formatting).disabled(model.busy).padding(.bottom,10)
                 VaultPrivateTextEditor(model:model,document:document,formatting:formatting).disabled(model.busy).id(document.id)
                 // Only a failed save is a warning; saving in progress is quiet (V2, G3).
@@ -375,11 +404,18 @@ private struct VaultUnlockedView:View {
             VStack(spacing:14){
                 Text(!query.isEmpty ? "没有匹配的标题":model.categoryFilter == "all" ? "新建你的第一条文本":"「\(model.categoryTitle(id:model.categoryFilter))」暂无文本")
                     .font(.system(size:12)).foregroundStyle(palette.muted)
-                Button{model.newDocument()}label:{Label("新建文本",systemImage:"plus")}.buttonStyle(WBButtonStyle(primary:true))
+                Button(action: createText) { Label("新建文本", systemImage: "plus") }
+                    .buttonStyle(WBButtonStyle(primary: true)).disabled(model.busy)
                 Button("管理分类"){showCategories=true;model.recordActivity()}.buttonStyle(WBQuietButtonStyle())
                 if let error=model.errorMessage {Text(error).font(.system(size:11)).foregroundStyle(palette.critical).multilineTextAlignment(.center)}
             }.frame(maxWidth:.infinity,maxHeight:.infinity).accessibilityIdentifier("fc.vault.category.empty")
         }
+    }
+
+    private func createText() {
+        guard let id = model.newDocument() else { return }
+        query = ""
+        newTitleFocusID = id
     }
 }
 

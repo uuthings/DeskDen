@@ -438,11 +438,11 @@ struct WorkbenchTopEntryInput {
                 guard let self else { return }
                 self.owner?.workbenchController?.model.openMiniCard(card)
                 self.owner?.showWorkbenchFromTopEntry(originFrame: self.islandPresentationFrame)
-            }, openContext: { [weak self] in
+            }, openHeader: { [weak self] destination in
                 guard let self, let owner = self.owner else { return }
                 owner.showWorkbenchFromTopEntry(originFrame: self.islandPresentationFrame)
                 guard owner.workbenchController?.presentationWindow?.isVisible == true else { return }
-                model.openContextSettings()
+                model.openMiniHeader(destination)
             }, finishConfiguration: { [weak self] in self?.resizeMiniAfterConfiguration() }).nativeCheckAccessibility())
         islandSurface?.setContent(host)
     }

@@ -38,7 +38,7 @@ Follow [the Organizer release process](releasing.md) first. Export the notarized
 ```sh
 python3 tools/prepare-update-feed.py --app "$EXPORTED_NOTARIZED_APP" \
   --sparkle-bin "$VERIFIED_SPARKLE_BIN" --signing-account "$SPARKLE_SIGNING_ACCOUNT" --notes "$PUBLIC_RELEASE_NOTES" \
-  --download-url-prefix "https://updates.uuthings.com/deskden/macos/releases/0.7.1-10/" \
+  --download-url-prefix "https://updates.uuthings.com/deskden/macos/releases/0.7.2-11/" \
   --output "$NEW_PERSISTENT_UPDATE_DIRECTORY"
 ```
 

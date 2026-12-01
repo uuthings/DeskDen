@@ -107,6 +107,63 @@ public struct CalendarEventItem: Identifiable, Hashable, Sendable {
         guard let interval = calendar.dateInterval(of:.day,for:day) else { return false }
         return start < interval.end && max(end,start.addingTimeInterval(1)) > interval.start
     }
+
+    /// All-day dates are civil days. EventKit uses the system zone, while the
+    /// workbench can show another zone; timed events already represent instants.
+    public func projected(from source: Calendar, to destination: Calendar) -> CalendarEventItem {
+        guard isAllDay, source.timeZone != destination.timeZone else { return self }
+        var item = self
+        item.start = Self.dayStart(start, from: source, to: destination)
+        item.end = Self.dayStart(end, from: source, to: destination)
+        return item
+    }
+
+    public static func dayStart(_ day: Date, from source: Calendar, to destination: Calendar) -> Date {
+        let date = destination.date(from: source.dateComponents([.year, .month, .day], from: day)) ?? day
+        return destination.startOfDay(for: date)
+    }
+}
+
+public struct CalendarEventDraft: Identifiable, Equatable, Sendable {
+    public let id: UUID
+    public var title: String
+    public var notes: String
+    public var start: Date
+    /// For all-day events the form displays the last included day.
+    public var end: Date
+    public var isAllDay = false
+    public var calendarID: String?
+    public let calendar: Calendar
+
+    public init(id: UUID = UUID(), title: String = "", notes: String = "", day: Date,
+                calendar: Calendar, calendarID: String? = nil, now: Date = Date()) {
+        self.id = id
+        self.title = title
+        self.notes = notes
+        self.calendar = calendar
+        self.calendarID = calendarID
+        let hour = calendar.isDate(day, inSameDayAs: now) ? calendar.component(.hour, from: now) : 9
+        start = calendar.date(bySettingHour: hour, minute: 0, second: 0, of: day) ?? day
+        end = calendar.date(byAdding: .hour, value: 1, to: start) ?? start
+    }
+
+    public func event() throws -> CalendarEventItem {
+        let title = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !title.isEmpty else { throw ReminderError.invalid("请先填写日程标题。") }
+        guard let calendarID, !calendarID.isEmpty else { throw ReminderError.invalid("请选择保存日程的日历。") }
+        let first = isAllDay ? calendar.startOfDay(for: start) : start
+        var last = end
+        if isAllDay {
+            let lastDay = calendar.startOfDay(for: end)
+            guard lastDay >= first, let nextDay = calendar.dateInterval(of: .day, for: lastDay)?.end else {
+                throw ReminderError.invalid("结束日期不能早于开始日期。")
+            }
+            last = nextDay
+        }
+        guard last > first else { throw ReminderError.invalid("结束时间须晚于开始时间。") }
+        return CalendarEventItem(id: id.uuidString, title: title, notes: notes.trimmingCharacters(in: .whitespacesAndNewlines),
+                                 start: first, end: last, isAllDay: isAllDay, calendarName: "", calendarID: calendarID)
+    }
 }
 
 public enum CalendarAgendaEntry: Identifiable, Hashable, Sendable {
@@ -246,7 +303,10 @@ public struct CalendarSourceDescriptor:Identifiable,Equatable,Sendable {
     func access(reminders:Bool) -> CalendarAccess
     func requestAccess(reminders:Bool) async throws -> Bool
     func events(in interval:DateInterval) throws -> [CalendarEventItem]
+    func events(in interval:DateInterval, calendar:Calendar) throws -> [CalendarEventItem]
     func calendarSources() -> [CalendarSourceDescriptor]
+    func writableEventCalendars() -> [CalendarSourceDescriptor]
+    func createEvent(_ item: CalendarEventItem, in calendar: Calendar) throws -> CalendarEventItem
     func reminders() async throws -> [ReminderItem]
     func writableReminderCalendars() -> [ReminderCalendar]
     func saveReminder(_ item:ReminderItem, creating:Bool) throws -> ReminderItem
@@ -254,6 +314,11 @@ public struct CalendarSourceDescriptor:Identifiable,Equatable,Sendable {
 }
 public extension CalendarSystemProviding {
     func calendarSources() -> [CalendarSourceDescriptor] { [] }
+    func events(in interval: DateInterval, calendar: Calendar) throws -> [CalendarEventItem] { try events(in: interval) }
+    func writableEventCalendars() -> [CalendarSourceDescriptor] { [] }
+    func createEvent(_ item: CalendarEventItem, in calendar: Calendar) throws -> CalendarEventItem {
+        throw ReminderError.unavailable("此来源不支持创建日程。")
+    }
 }
 public struct ReminderNotification:Equatable, Sendable {
     public var id:String

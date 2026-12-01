@@ -2,6 +2,11 @@ import SwiftUI
 import UniformTypeIdentifiers
 import LauncherCore
 
+enum WorkbenchMiniHeaderDestination {
+    case home
+    case calendarCitySettings
+}
+
 /// Readings come from shared services. Mounting a Mini never starts a provider
 /// scan or owns a second hardware history loop.
 struct WorkbenchMiniView: View {
@@ -18,19 +23,19 @@ struct WorkbenchMiniView: View {
     let safeTop: CGFloat
     let notchWidth: CGFloat
     let open: (WorkbenchMiniCardID) -> Void
-    let openContext: () -> Void
+    let openHeader: (WorkbenchMiniHeaderDestination) -> Void
     let finishConfiguration: () -> Void
 
     init(model: WorkbenchAppModel, controller: WorkbenchTopEntryController, openedAt: Date,
          safeTop: CGFloat, notchWidth: CGFloat, open: @escaping (WorkbenchMiniCardID) -> Void,
-         openContext: @escaping () -> Void,
+         openHeader: @escaping (WorkbenchMiniHeaderDestination) -> Void,
          finishConfiguration: @escaping () -> Void) {
         self.model = model; self.controller = controller
         context = model.context; device = model.device; ai = model.ai; providerUsage = model.providerUsage
         balances = model.apiBalance; appearance = model.usageAppearance
         _agendaProjection = StateObject(wrappedValue: WorkbenchMiniAgendaProjection(calendar: model.calendar, context: model.context))
         self.openedAt = openedAt; self.safeTop = safeTop; self.notchWidth = notchWidth
-        self.open = open; self.openContext = openContext; self.finishConfiguration = finishConfiguration
+        self.open = open; self.openHeader = openHeader; self.finishConfiguration = finishConfiguration
     }
 
     private var currentThermalStatus: DeviceThermalPresentation {
@@ -57,7 +62,7 @@ struct WorkbenchMiniView: View {
                 }, balances: balances.sources.map {
                     WorkbenchMiniAPIBalanceData(configuration: $0, state: balances.state(for: $0.id), now: timeline.date, calendar: context.dateContext.calendar)
                 }, appearance: appearance, sourceKinds: Dictionary(uniqueKeysWithValues: providerUsage.sources.map { ($0.id, $0.kind) }), thermalStatus: currentThermalStatus, preferences: controller.preferences, safeTop: safeTop, notchWidth: notchWidth,
-                error: controller.error, open: open, openContext: openContext, setVisible: controller.setMiniCard,
+                error: controller.error, open: open, openHeader: openHeader, setVisible: controller.setMiniCard,
                 setHeaderVisible: controller.setMiniHeader, setSeconds: controller.setMiniSeconds, reorder: controller.moveMiniCard,
                 restore: controller.restoreMiniSections, finishConfiguration: finishConfiguration, saveLayout: controller.saveMiniLayout
             )
@@ -85,7 +90,7 @@ struct WorkbenchMiniPanelView: View {
     var notchWidth: CGFloat
     var error: String?
     var open: (WorkbenchMiniCardID) -> Void
-    var openContext: () -> Void
+    var openHeader: (WorkbenchMiniHeaderDestination) -> Void
     var setVisible: (WorkbenchMiniCardID, Bool) -> Void
     var setHeaderVisible: (Bool, Bool) -> Void
     var setSeconds: (Bool) -> Void
@@ -229,15 +234,15 @@ struct WorkbenchMiniPanelView: View {
                     }.font(.system(size: 11)).frame(height: 28)
                         .accessibilityLabel(configuring ? "返回编辑 Mini" : "添加卡片").accessibilityIdentifier("mini-show-configuration")
                 } else if current.showDate {
-                    Button(action: openContext) {
+                    Button { openHeader(.home) } label: {
                         ViewThatFits(in: .horizontal) {
                             dateHeader(detail: 2)
                             dateHeader(detail: 1)
                             dateHeader(detail: 0)
                         }.frame(height: 28).contentShape(Rectangle())
                     }.buttonStyle(WBTextActionButtonStyle())
-                        .help(context.date + " · " + context.zoneHelp + "\n打开首页的城市、天气与时间设置")
-                        .accessibilityLabel("城市、天气与时间设置，" + context.time + "，" + context.date)
+                        .help(context.date + " · " + context.zoneHelp + "\n打开首页")
+                        .accessibilityLabel("打开首页，" + context.time + "，" + context.date)
                         .accessibilityIdentifier("mini-open-context-date")
                 } else { Text("DeskDen").font(.system(size: 12)) }
             }.frame(width: wing, height: 28, alignment: .leading).clipped()
@@ -245,15 +250,15 @@ struct WorkbenchMiniPanelView: View {
             Spacer(minLength: 0)
             HStack(spacing: 8) {
                 if current.showWeather && !editing && !configuring {
-                    Button(action: openContext) {
+                    Button { openHeader(.calendarCitySettings) } label: {
                         ViewThatFits(in: .horizontal) {
                             weatherHeader(detail: 2)
                             weatherHeader(detail: 1)
                             weatherHeader(detail: 0)
                         }.frame(height: 28).contentShape(Rectangle())
                     }.buttonStyle(WBTextActionButtonStyle())
-                        .help([context.city, context.condition, context.weatherNote].compactMap { $0 }.joined(separator: " · ") + "\n打开首页的城市、天气与时间设置")
-                        .accessibilityLabel("城市、天气与时间设置，" + context.city + "，" + context.temperature + "，" + context.condition)
+                        .help([context.city, context.condition, context.weatherNote].compactMap { $0 }.joined(separator: " · ") + "\n前往日历与提醒，选择城市")
+                        .accessibilityLabel("前往日历与提醒，选择城市，" + context.city + "，" + context.temperature + "，" + context.condition)
                         .accessibilityIdentifier("mini-open-context-weather")
                 }
                 if editing || configuring {

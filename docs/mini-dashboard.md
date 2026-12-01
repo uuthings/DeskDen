@@ -2,7 +2,7 @@
 
 The top-edge panel shares the selected workbench wallpaper and translucent materials. The glass samples that artwork within the panel, and an open panel follows appearance changes immediately. The top shoulders attach to the screen edge, and the header avoids the actual camera notch. Date/time and weather are independently visible; long header content is reduced within the available safe space rather than crossing the notch.
 
-Click either the date/time or weather header to open the homepage's city, weather and time dialog in the existing main window, including before a city is selected. Existing dialogs and unsaved configuration keep their navigation protection. Header text uses a consistent **12 pt** size, including time and temperature values.
+Click the date or time on the left to open Home in the existing main window. Click the city or weather on the right to open Calendar & Reminders with the city picker, even before a city is set. Saving or dismissing the picker leaves Calendar & Reminders open. Existing dialogs and unsaved configuration keep their navigation protection. Header text uses a consistent **12 pt** size, including time and temperature values.
 
 **Show seconds** is available in the Mini's display settings and the main window's top-entry settings. It defaults to off and saves independently of header visibility. The visible clock updates each second when enabled, otherwise on minute boundaries, using the homepage's timezone and 12/24-hour preference. It does not change reminder times or increase weather/provider polling.
 

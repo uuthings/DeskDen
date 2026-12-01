@@ -148,7 +148,8 @@ import LauncherCore
               "returning from Settings restores availability for an already connected source")
         model.disableNotifications(); await Task.yield()
         check(notifications.pending.isEmpty && !model.preferences.notificationsEnabled,"explicit notification disable cancels owned pending requests")
-        check(system.calendarWrites == 0,"calendar integration never writes calendar events")
+        check(system.calendarWrites == 0,"reading calendar sources and editing reminders never creates calendar events")
+        await checkEventCreation(in: directory.appendingPathComponent("event-creation"), check: check)
 
         var deadlineCalendar=Calendar(identifier:.gregorian);deadlineCalendar.timeZone=TimeZone(identifier:"Asia/Shanghai")!
         let deadlineAnchor=deadlineCalendar.date(from:DateComponents(year:2026,month:9,day:30,hour:23,minute:55))!
@@ -289,6 +290,72 @@ import LauncherCore
         print("Calendar model checks: \(checks-failures)/\(checks) passed")
         exit(failures == 0 ? 0:1)
     }
+
+    @MainActor private static func checkEventCreation(in directory: URL, check: (Bool, String) -> Void) async {
+        let system = CalendarCheckSystem()
+        let model = CalendarModel(dataDirectory: directory, system: system, notifier: CalendarCheckNotifications())
+        model.displayTimeZone = TimeZone(identifier: "America/Los_Angeles")!
+        await model.refresh()
+        let civil = model.displayCalendar
+        let day = civil.date(from: DateComponents(year: 2027, month: 3, day: 14, hour: 12))!
+        model.openNewReminder(on: day)
+        guard let form = model.editor else { check(false, "a dated draft opens while disconnected"); return }
+        check(form.item.origin == .local && form.item.due?.isSameDay(as: day, calendar: civil) == true,
+              "a selected calendar day supplies the task date without permission")
+        var event = model.makeEventDraft(for: form)
+        event.title = "Fixture event"
+        event.notes = "Draft notes"
+        check(!(await model.saveEventDraft(event)) && model.editor?.id == form.id && system.permissionRequests == 0,
+              "saving a disconnected event preserves its form without writing or requesting access")
+        system.calendarGranted = true
+        await model.connect(reminders: false)
+        guard let connectedForm = model.editor else { check(false, "connecting leaves creation open"); return }
+        event.calendarID = model.makeEventDraft(for: connectedForm).calendarID
+        check(event.calendarID == "fixture-events" && model.remindersAccess != .granted && system.permissionRequests == 1,
+              "connecting only Calendar supplies its default writable event calendar")
+        let defaultID = event.calendarID
+        event.calendarID = "read-only"
+        check(!(await model.saveEventDraft(event)) && model.editor?.id == form.id && system.calendarWrites == 0,
+              "a read-only destination prevents a write while preserving the event form")
+        event.calendarID = defaultID
+        system.writableEvents = []
+        await model.refresh()
+        check(!(await model.saveEventDraft(event)) && model.editor?.id == form.id && system.calendarWrites == 0,
+              "a destination removed before save leaves the draft available for reselection")
+        system.writableEvents = [.init(id: "fixture-events", title: "Writable fixture")]
+        await model.refresh()
+        system.failWrites = true
+        check(!(await model.saveEventDraft(event)) && model.editor?.id == form.id && system.calendarEvents.isEmpty,
+              "a provider failure leaves the same event form open for retry")
+        system.failWrites = false
+        event.isAllDay = true
+        event.start = day
+        event.end = day
+        let committed = await model.saveEventDraft(event)
+        let midnight = civil.startOfDay(for: day)
+        let nextDay = civil.date(byAdding: .day, value: 1, to: midnight)!
+        check(committed && system.calendarEvents.count == 1 && system.calendarEvents.first?.start == midnight
+              && system.calendarEvents.first?.end == nextDay && nextDay.timeIntervalSince(midnight) == 23 * 3600,
+              "the all-day event spans exactly the chosen civil day across a daylight-saving change")
+        check(model.editor == nil && model.events == system.calendarEvents
+              && model.selectedEntries.contains { $0.title == event.title } && model.localReminders.isEmpty,
+              "a committed event reappears once on its selected day with no local reminder copy")
+        _ = await model.saveEventDraft(event)
+        check(system.calendarEvents.count == 1 && system.calendarWrites == 2,
+              "a repeated save of the committed form does not create a second event")
+
+        model.openNewReminder(on: nil)
+        check(model.editor?.item.origin == .local && model.editor?.item.due == nil && system.permissionRequests == 1,
+              "global task creation stays undated and local while only Calendar is connected")
+        model.cancelEditor()
+        system.granted = true
+        system.writableLists = []
+        await model.connect(reminders: true)
+        model.openNewReminder(on: nil)
+        check(model.editor?.item.origin == .local && model.editor?.item.calendarID == nil,
+              "new tasks default to local storage when connected Reminders has no writable list")
+    }
+
 }
 @MainActor final class CalendarCheckSystem:CalendarSystemProviding {
     var permissionRequests=0,calendarWrites=0
@@ -300,6 +367,19 @@ import LauncherCore
     var failWrites=false
     var writeCalls=0
     var writableLists=[ReminderCalendar(id:"fixture",title:"Synthetic fixture")]
+    var writableEvents = [CalendarSourceDescriptor(id: "fixture-events", title: "Writable fixture")]
+    func calendarSources() -> [CalendarSourceDescriptor] {
+        writableEvents + [.init(id: "read-only", title: "Subscribed fixture")]
+    }
+    func writableEventCalendars() -> [CalendarSourceDescriptor] { writableEvents }
+    func createEvent(_ item: CalendarEventItem, in calendar: Calendar) throws -> CalendarEventItem {
+        calendarWrites += 1
+        if failWrites { throw ReminderError.unavailable("Fixture refused calendar write") }
+        var saved = item
+        saved.id = UUID().uuidString
+        calendarEvents.append(saved)
+        return saved
+    }
     var items:[ReminderItem] = []
     var calendarEvents:[CalendarEventItem] = []
     func access(reminders:Bool) -> CalendarAccess { reportedAccess ?? ((reminders ? granted:(calendarGranted ?? granted)) ? .granted:.denied) }

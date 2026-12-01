@@ -2,10 +2,15 @@ import AppKit
 import SwiftUI
 import LauncherCore
 
+private enum CalendarEntryKind: Hashable { case task, event }
+
 struct CalendarReminderEditor:View {
     @ObservedObject var model:CalendarModel
     let initial:CalendarReminderDraft
     @State private var draft:CalendarReminderDraft
+    @State private var kind: CalendarEntryKind = .task
+    @State private var event: CalendarEventDraft
+    @State private var originalEvent: CalendarEventDraft
     @State private var confirmDelete=false
     @State private var confirmDiscard=false
     @State private var showCountingRule=false
@@ -13,7 +18,12 @@ struct CalendarReminderEditor:View {
     @FocusState private var titleFocused:Bool
     @Environment(\.workbenchPalette) private var palette
     @Environment(\.workbenchModals) private var modals
-    init(model:CalendarModel,initial:CalendarReminderDraft){self.model=model;self.initial=initial;_draft=State(initialValue:initial)}
+    init(model:CalendarModel,initial:CalendarReminderDraft) {
+        self.model=model;self.initial=initial;_draft=State(initialValue:initial)
+        let event = model.makeEventDraft(for: initial)
+        _event = State(initialValue:event)
+        _originalEvent = State(initialValue:event)
+    }
     private var writable:Bool {draft.creating || draft.item.isWritable}
     private var destinationError:String? {
         guard draft.creating,draft.item.origin == .system else {return nil}
@@ -23,7 +33,7 @@ struct CalendarReminderEditor:View {
     }
     private var destinationOptions:[(value:String,title:String)] {
         (model.systemRemindersAvailable ? model.writableCalendars.map{(value:"system:"+$0.id,title:"提醒事项 · "+$0.title)}:[])
-            + [(value:"local",title:"仅保存在 DeskDen 本机")]
+            + [(value:"local",title:"仅此 Mac")]
     }
     private var destination:Binding<String> {
         Binding(get:{draft.item.origin == .local ? "local":"system:"+(draft.item.calendarID ?? "")},set:{value in
@@ -55,16 +65,37 @@ struct CalendarReminderEditor:View {
         }
         return summary
     }
+    private var saveDisabled: Bool {
+        if model.isWorking || !writable || draft.item.title.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty {return true}
+        if kind == .task {return destinationError != nil || deadlineError != nil}
+        return !model.systemCalendarAvailable || !model.writableEventCalendars.contains { $0.id == event.calendarID } || eventRangeError != nil
+    }
+    private var eventRangeError: String? {
+        if event.isAllDay {
+            return event.calendar.compare(event.end,to:event.start,toGranularity:.day) == .orderedAscending ? "结束日期不能早于开始日期。" : nil
+        }
+        return event.end <= event.start ? "结束时间须晚于开始时间。" : nil
+    }
     var body:some View {
-        CalendarDialog(title:initial.creating ? "新建提醒":"编辑提醒",dismiss:cancel,width:640) {
-            TextField("要完成什么？",text:$draft.item.title)
+        CalendarDialog(title:initial.creating ? "新建":"编辑待办",dismiss:cancel,width:640) {
+            if initial.creating {
+                WBSegmentedChoice(selection:$kind,options:[(.task,"待办"),(.event,"日程")],optionWidth:58,
+                                  identifier:"fc.calendar.editor.kind",optionIdentifierPrefix:"fc.calendar.editor.kind.")
+                    .disabled(model.isWorking)
+            }
+            TextField(kind == .task ? "要完成什么？":"日程标题",text:$draft.item.title)
                 .textFieldStyle(.plain).font(.system(size:12)).padding(.horizontal,10).frame(height:32)
                 .background(palette.control,in:RoundedRectangle(cornerRadius:8))
                 .overlay(RoundedRectangle(cornerRadius:8).strokeBorder(palette.controlBorder,lineWidth:1))
                 .focused($titleFocused).disabled(!writable)
-                .accessibilityLabel("提醒标题").accessibilityIdentifier("fc.calendar.editor.title")
-            deadlineSection
-            destinationSection
+                .accessibilityLabel(kind == .task ? "待办标题":"日程标题").accessibilityIdentifier("fc.calendar.editor.title")
+            if kind == .event {
+                eventFields
+                eventDestination
+            } else {
+                deadlineSection
+                destinationSection
+            }
             HStack(alignment:.top,spacing:12) {
                 Text("备注").font(.system(size:12)).frame(width:48,alignment:.leading).padding(.top,8)
                 CalendarNotesEditor(text:$draft.item.notes,height:$notesHeight).frame(height:notesHeight)
@@ -72,21 +103,22 @@ struct CalendarReminderEditor:View {
                     .overlay(RoundedRectangle(cornerRadius:8).strokeBorder(palette.controlBorder,lineWidth:1))
                     .clipShape(RoundedRectangle(cornerRadius:8)).disabled(!writable)
             }
-            notificationSection
+            if kind == .task {notificationSection}
             if !writable {Text("这个系统提醒列表为只读。").font(.system(size:11)).foregroundStyle(palette.warning)}
             if let error=model.errorMessage {Text(error).font(.system(size:11)).foregroundStyle(palette.critical).fixedSize(horizontal:false,vertical:true).accessibilityIdentifier("fc.calendar.editor.inline-error")}
         } actions:{
             if !initial.creating && writable {Button("删除"){confirmDelete=true}.buttonStyle(WBButtonStyle(destructive:true))}
             Spacer()
             Button("取消",action:cancel).buttonStyle(WBButtonStyle()).keyboardShortcut(.cancelAction)
-            Button(initial.creating ? "创建提醒":"保存修改"){
-                guard WBEditableComboSurface.commitActive(in:modals?.hostWindow) else {model.errorMessage="请检查日期与时间中的输入。";return}
-                modals?.hostWindow?.makeFirstResponder(nil)
-                Task {_=await model.saveDraft(draft)}
-            }.buttonStyle(WBButtonStyle(primary:true)).keyboardShortcut(.return,modifiers:.command)
-                .disabled(!writable || model.isWorking || destinationError != nil || deadlineError != nil)
+            Button(initial.creating ? (kind == .task ? "创建待办":"创建日程"):"保存修改",action:save)
+                .buttonStyle(WBButtonStyle(primary:true)).keyboardShortcut(.return,modifiers:.command)
+                .disabled(saveDisabled)
                 .accessibilityIdentifier("fc.calendar.editor.save")
         }.onAppear{titleFocused=true;model.errorMessage=nil}.onChange(of:model.editorCloseRequest){_,_ in cancel()}
+            .onChange(of:kind) {_,_ in model.errorMessage=nil;titleFocused=true}
+            .onChange(of:model.writableEventCalendars) {_,calendars in
+                if event.calendarID == nil {event.calendarID=calendars.first?.id;originalEvent.calendarID=event.calendarID}
+            }
             .onChange(of:model.writableCalendars){_,calendars in
                 if draft.creating,draft.item.origin == .system,draft.item.calendarID == nil,let calendar=calendars.first {
                     draft.item.calendarID=calendar.id;draft.item.calendarName=calendar.title
@@ -99,6 +131,102 @@ struct CalendarReminderEditor:View {
             }
             .workbenchModal(isPresented:$confirmDiscard){CalendarDiscardDialog {confirmDiscard=false} discard:{confirmDiscard=false;model.cancelEditor()}}
             .workbenchModal(isPresented:$confirmDelete){CalendarDeleteDialog(model:model,item:initial.item,dismiss:{confirmDelete=false})}
+    }
+    private func save() {
+        guard WBEditableComboSurface.commitActive(in:modals?.hostWindow) else {model.errorMessage="请检查日期与时间中的输入。";return}
+        modals?.hostWindow?.makeFirstResponder(nil)
+        if kind == .task {
+            let task = draft
+            Task {_=await model.saveDraft(task)}
+        } else {
+            var item = event
+            item.title=draft.item.title
+            item.notes=draft.item.notes
+            Task {_=await model.saveEventDraft(item)}
+        }
+    }
+    private var eventFields: some View {
+        VStack(alignment:.leading,spacing:8) {
+            Toggle("全天",isOn:allDay).toggleStyle(.checkbox).clickableCursor()
+                .font(.system(size:12)).accessibilityIdentifier("fc.calendar.event.all-day")
+            eventDateRow("开始",value:eventStart,identifier:"start")
+            eventDateRow("结束",value:$event.end,identifier:"end")
+            if let eventRangeError {
+                Text(eventRangeError).font(.system(size:11)).foregroundStyle(palette.critical)
+            }
+        }
+    }
+    private var allDay: Binding<Bool> {
+        Binding(get:{event.isAllDay},set:{enabled in
+            // Timed events ending at midnight exclude that day. All-day fields
+            // use the last included day; preserve the time for a round trip.
+            let calendar = event.calendar
+            if calendar.startOfDay(for:event.end) == event.end, (!enabled || event.end > event.start),
+               let adjusted = calendar.date(byAdding:.day,value:enabled ? -1 : 1,to:event.end) {
+                event.end = adjusted
+            }
+            event.isAllDay = enabled
+        })
+    }
+    private var eventStart: Binding<Date> {
+        Binding(get: {event.start}, set: {start in
+            if event.isAllDay {
+                let calendar = event.calendar
+                let previous = calendar.startOfDay(for:event.start)
+                let next = calendar.startOfDay(for:start)
+                let days = calendar.dateComponents([.day],from:previous,to:next).day ?? 0
+                event.end = calendar.date(byAdding:.day,value:days,to:event.end) ?? event.end
+            } else {
+                let duration = event.end.timeIntervalSince(event.start)
+                event.end = start.addingTimeInterval(duration > 0 ? duration : 3_600)
+            }
+            event.start = start
+        })
+    }
+    private func eventDateRow(_ label:String,value:Binding<Date>,identifier:String) -> some View {
+        HStack(spacing:12) {
+            Text(label).font(.system(size:12)).frame(width:48,alignment:.leading)
+            WBDateInput(label+"日期",selection:value,components:.date,calendar:event.calendar)
+                .frame(maxWidth:.infinity).frame(height:32).accessibilityIdentifier("fc.calendar.event."+identifier+".date")
+            if !event.isAllDay {
+                WBDateInput(label+"时间",selection:value,components:.time,calendar:event.calendar)
+                    .frame(width:156,height:32).accessibilityIdentifier("fc.calendar.event."+identifier+".time")
+            }
+        }
+    }
+    private var eventDestination: some View {
+        VStack(alignment:.leading,spacing:6) {
+            HStack(spacing:12) {
+                Text("保存到").font(.system(size:12)).frame(width:48,alignment:.leading)
+                if model.systemCalendarAvailable && !model.writableEventCalendars.isEmpty {
+                    WBSelect("选择日历",selection:$event.calendarID,options:model.writableEventCalendars.map {source in
+                        let name = source.account.isEmpty ? source.title : source.account+" · "+source.title
+                        return (value:Optional(source.id), title:model.isSourceVisible(source.id) ? name : name+"（已隐藏）")
+                    }).accessibilityIdentifier("fc.calendar.event.destination")
+                } else {
+                    Text(model.systemCalendarAvailable ? "没有可写入的系统日历":"系统日历")
+                        .font(.system(size:12)).foregroundStyle(palette.secondary)
+                    Spacer()
+                    if !model.systemCalendarAvailable {
+                        if model.calendarAccess == .denied || model.calendarAccess == .restricted {
+                            Button("前往系统设置") {model.openPrivacySettings(reminders:false)}
+                                .buttonStyle(WBButtonStyle(compact:true)).accessibilityIdentifier("fc.calendar.event.settings")
+                        } else {
+                            Button("接入系统日历") {Task {await model.connect(reminders:false)}}
+                                .buttonStyle(WBButtonStyle(compact:true)).disabled(model.isWorking)
+                                .accessibilityIdentifier("fc.calendar.event.connect")
+                        }
+                    }
+                }
+            }.frame(minHeight:32)
+            if !model.systemCalendarAvailable {
+                Text("允许访问日历后即可保存此日程。").font(.system(size:11)).foregroundStyle(palette.muted)
+            } else if model.writableEventCalendars.isEmpty {
+                Text("请在系统日历中添加可写日历，再选择保存位置。").font(.system(size:11)).foregroundStyle(palette.warning)
+            } else if !model.writableEventCalendars.contains(where: {$0.id == event.calendarID}) {
+                Text("原日历已不可用，请重新选择。").font(.system(size:11)).foregroundStyle(palette.warning)
+            }
+        }
     }
     private var deadlineSection:some View {
         VStack(alignment:.leading,spacing:8) {
@@ -166,15 +294,22 @@ struct CalendarReminderEditor:View {
                 HStack(spacing:10) {
                     Text("接入后可直接保存到系统提醒事项。").font(.system(size:11)).foregroundStyle(palette.muted)
                     Spacer(minLength:0)
-                    Button("接入提醒事项") {Task {
-                        await model.connect(reminders:true)
-                        if model.systemRemindersAvailable {
-                            let calendar=model.writableCalendars.first
-                            draft.item.origin = .system;draft.item.calendarID=calendar?.id;draft.item.calendarName=calendar?.title
-                        }
-                    }}.buttonStyle(WBButtonStyle(compact:true)).disabled(model.isWorking)
-                        .accessibilityIdentifier("fc.calendar.editor.connect-reminders")
+                    if model.remindersAccess == .denied || model.remindersAccess == .restricted {
+                        Button("前往系统设置") {model.openPrivacySettings(reminders:true)}
+                            .buttonStyle(WBButtonStyle(compact:true)).accessibilityIdentifier("fc.calendar.editor.reminders-settings")
+                    } else {
+                        Button("接入提醒事项") {Task {
+                            await model.connect(reminders:true)
+                            if model.systemRemindersAvailable,let calendar=model.writableCalendars.first {
+                                draft.item.origin = .system;draft.item.calendarID=calendar.id;draft.item.calendarName=calendar.title
+                            }
+                        }}.buttonStyle(WBButtonStyle(compact:true)).disabled(model.isWorking)
+                            .accessibilityIdentifier("fc.calendar.editor.connect-reminders")
+                    }
                 }
+            }
+            if draft.creating && draft.item.origin == .local && model.systemRemindersAvailable && model.writableCalendars.isEmpty {
+                Text("系统暂无可写的提醒列表，此待办将保存在本机。").font(.system(size:11)).foregroundStyle(palette.muted)
             }
             if let destinationError {
                 Text(destinationError).font(.system(size:11)).foregroundStyle(palette.warning).fixedSize(horizontal:false,vertical:true)
@@ -196,7 +331,7 @@ struct CalendarReminderEditor:View {
             }
         }
     }
-    private func cancel(){guard !model.isWorking else{return};modals?.hostWindow?.makeFirstResponder(nil);if draft != initial {confirmDiscard=true}else{model.cancelEditor()}}
+    private func cancel(){guard !model.isWorking else{return};modals?.hostWindow?.makeFirstResponder(nil);if draft != initial || event != originalEvent {confirmDiscard=true}else{model.cancelEditor()}}
 }
 
 private struct CalendarDeadlineModes:View {

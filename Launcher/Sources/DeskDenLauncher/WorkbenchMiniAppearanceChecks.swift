@@ -259,11 +259,10 @@ import SwiftUI
                    let button = frame("mini-open-context-date", objects: objects, fixture: fixture) {
                     check(header.insetBy(dx: -0.5, dy: -0.5).contains(button), "\(scenario.rawValue): the full clock button fits its notch-safe wing")
                 } else { check(false, "\(scenario.rawValue): the clock exposes measurable bounds") }
-                for identifier in ["mini-open-context-date", "mini-open-context-weather"] {
-                    let before = fixture.state.contextOpens
-                    check(press(identifier, in: fixture.host) && fixture.state.contextOpens == before + 1,
-                          "\(scenario.rawValue): \(identifier) opens context settings regardless of city availability")
-                }
+                check(press("mini-open-context-date", in: fixture.host) && fixture.state.headerDestinations == [.home],
+                      "\(scenario.rawValue): the clock opens Home")
+                check(press("mini-open-context-weather", in: fixture.host) && fixture.state.headerDestinations == [.home, .calendarCitySettings],
+                      "\(scenario.rawValue): the weather header selects the calendar city picker regardless of city availability")
             }
             if let output { check(await fixture.savePNG(to: output.appendingPathComponent("mini-\(scenario.rawValue).png")), "\(scenario.rawValue): alternate state renders offscreen") }
             fixture.close()
@@ -336,7 +335,7 @@ import SwiftUI
         @Published var artwork: LauncherAppearance = .system
         @Published var preferences=WorkbenchTopEntryPreferences()
         var opened:[WorkbenchMiniCardID]=[]
-        var contextOpens = 0
+        var headerDestinations: [WorkbenchMiniHeaderDestination] = []
         var saves = 0
     }
     private struct FixtureContent:View {
@@ -355,7 +354,7 @@ import SwiftUI
         var body:some View {
             WorkbenchMiniPanelView(context:context,agenda:agenda,device:device,providers:providers,externalProviders:externalProviders,balances:balances,thermalStatus:thermalStatus,
                 preferences:state.preferences,safeTop:safeTop,notchWidth:notchWidth,error:nil,
-                open:{state.opened.append($0)},openContext:{state.contextOpens += 1},setVisible:{state.preferences.setCard($0,visible:$1)},
+                open:{state.opened.append($0)},openHeader:{state.headerDestinations.append($0)},setVisible:{state.preferences.setCard($0,visible:$1)},
                 setHeaderVisible:{state.preferences.showDate=$0;state.preferences.showWeather=$1},
                 setSeconds:{state.preferences.showSeconds=$0},
                 reorder:{state.preferences.moveCard($0,relativeTo:$1,after:$2)},restore:{state.preferences = .init()},

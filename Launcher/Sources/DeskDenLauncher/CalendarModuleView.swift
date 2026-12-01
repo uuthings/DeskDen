@@ -18,8 +18,6 @@ struct CalendarModuleView:View {
     @State private var introHeight:CGFloat=74
     @State private var upcomingSource="all"
     @State private var upcomingRange:CalendarUpcomingRange = .week
-    @State private var newMenuOpen=false
-    @State private var showingCreatePermission=false
     private var compact:Bool {width < 800}
     private var horizontalWorkspace:Bool {width >= 760}
     private var calendarWidth:CGFloat {horizontalWorkspace ? (width-12)*0.45 : width}
@@ -75,7 +73,9 @@ struct CalendarModuleView:View {
                                     .buttonStyle(WBButtonStyle()).accessibilityLabel("更改日历显示时区")
                             }
                             Button {model.errorMessage=nil;model.openSources()} label:{Label("来源",systemImage:"square.3.layers.3d")}.buttonStyle(WBButtonStyle())
-                            newMenuButton
+                            Button { model.openNewReminder(on: nil) } label: { Label("新建", systemImage: "plus") }
+                                .buttonStyle(WBButtonStyle(primary: true)).disabled(model.storageError != nil)
+                                .accessibilityIdentifier("fc.calendar.new")
                         }
                     }
                     // The connection prompt lives in the right card, not a banner (K1).
@@ -115,55 +115,9 @@ struct CalendarModuleView:View {
                 guard let message,!model.showSources,modals?.isPresented != true else {return}
                 toast(message,actionTitle:"撤销") {Task {await model.undoLastChange()}}
             }
-            .workbenchModal(isPresented:$showingCreatePermission,width:440) {
-                WorkbenchDialogFrame(title:"接入系统日历",dismiss:{showingCreatePermission=false}) {
-                    Text("允许 DeskDen 读取系统日历后，可查看日程并在系统日历中新建。提醒事项也可以仅保存在本机。")
-                        .font(.system(size:12)).foregroundStyle(palette.secondary)
-                } actions:{
-                    Button("新建提醒") {showingCreatePermission=false;model.openNewReminder()}.buttonStyle(WBButtonStyle())
-                    Spacer()
-                    Button("允许访问日历") {
-                        showingCreatePermission=false
-                        Task {
-                            await model.connect(reminders:false)
-                            if model.preferences.calendarConnected && model.calendarAccess == .granted {newMenuOpen=true}
-                        }
-                    }.buttonStyle(WBButtonStyle(primary:true)).accessibilityIdentifier("fc.calendar.create.connect")
-                }
-            }
             .accessibilityElement(children:.contain).accessibilityIdentifier(model.showSources ? "fc.page.calendar.sources":"fc.page.calendar")
     }
-    private func requestCreate() {
-        if model.preferences.calendarConnected && model.calendarAccess == .granted {newMenuOpen.toggle()}
-        else {showingCreatePermission=true}
-    }
     private var zoneTitle:String {context?.zoneTitle.components(separatedBy:" · ").first ?? model.displayTimeZone.identifier}
-    /// "新建" opens a menu of the two kinds instead of a dialog (现行规范 9.3, K6).
-    private var newMenuButton:some View {
-        Button {requestCreate()} label:{HStack(spacing:6){Image(systemName:"plus");Text("新建");Image(systemName:"chevron.down").font(.system(size:10,weight:.medium))}}
-            .buttonStyle(WBButtonStyle(primary:true)).disabled(model.storageError != nil)
-            .workbenchPopover(isPresented:$newMenuOpen,width:300,alignment:.trailing) {newMenu}
-            .accessibilityLabel("新建").accessibilityIdentifier("fc.calendar.new")
-    }
-    private var newMenu:some View {
-        VStack(alignment:.leading,spacing:2) {
-            newMenuItem(symbol:"checkmark.circle",tint:palette.accent,title:model.systemRemindersAvailable ? "提醒事项":"新建提醒",
-                        detail:model.systemRemindersAvailable ? "保存到系统提醒事项，与提醒事项保持同步":"保存为 DeskDen 本机提醒；接入系统后保存到提醒事项",identifier:"fc.calendar.new.reminder") {model.openNewReminder()}
-            newMenuItem(symbol:"calendar",tint:palette.cool,title:"系统日程",detail:"在系统日历中新建，DeskDen 只读显示",identifier:"fc.calendar.new.event") {model.openSystemCalendar()}
-        }.padding(6)
-    }
-    private func newMenuItem(symbol:String,tint:Color,title:String,detail:String,identifier:String,action:@escaping ()->Void)->some View {
-        Button {newMenuOpen=false;action()} label:{
-            HStack(alignment:.top,spacing:10) {
-                Image(systemName:symbol).font(.system(size:16)).foregroundStyle(tint).frame(width:18).padding(.top,1)
-                VStack(alignment:.leading,spacing:2) {
-                    Text(title).font(.system(size:13,weight:.medium)).foregroundStyle(palette.text)
-                    Text(detail).font(.system(size:11)).foregroundStyle(palette.muted).fixedSize(horizontal:false,vertical:true)
-                }
-                Spacer(minLength:0)
-            }.padding(.horizontal,10).padding(.vertical,8).frame(maxWidth:.infinity,minHeight:52,alignment:.leading).contentShape(Rectangle())
-        }.buttonStyle(WBSelectableButtonStyle(cornerRadius:7,drawsSelection:false,showsBorder:false)).accessibilityIdentifier(identifier)
-    }
     private func storageWarning(_ text:String)->some View {
         HStack(alignment:.top,spacing:8) {
             Image(systemName:"exclamationmark.triangle").foregroundStyle(palette.warning)
@@ -207,7 +161,11 @@ struct CalendarModuleView:View {
         }
     }
     private var selectedCard:some View {
-        CalendarSideCard(title:WorkbenchDateText.monthDayWeekday(model.selectedDay,calendar:model.displayCalendar),symbol:"calendar",scrollIdentifier:"fc.calendar.selected.scroll",empty:selectedItems.isEmpty) {
+        CalendarSideCard(title:WorkbenchDateText.monthDayWeekday(model.selectedDay,calendar:model.displayCalendar),symbol:"calendar",scrollIdentifier:"fc.calendar.selected.scroll",empty:selectedItems.isEmpty, headerAction: {
+            if !selectedItems.isEmpty {
+                addButton("为选中日期添加安排", identifier: "fc.calendar.day.add") {model.openNewReminder(on:model.selectedDay)}
+            }
+        }) {
             let civilDay=CalendarCivilDay(date:model.selectedDay,calendar:model.displayCalendar,showsHolidays:model.holidaysEnabled)
             if let text=civilDay.namedLabel {
                 Text(text).font(.system(size:11)).foregroundStyle(civilDay.color(palette)).padding(.horizontal,7).padding(.vertical,5).frame(maxWidth:.infinity,alignment:.leading).background(civilDay.holidayKind == nil ? palette.soft:civilDay.color(palette).opacity(0.08),in:RoundedRectangle(cornerRadius:6)).padding(.bottom,4)
@@ -215,17 +173,20 @@ struct CalendarModuleView:View {
             if selectedItems.isEmpty {
                 VStack(spacing:10) {
                     calendarEmpty("这一天还没有安排")
-                    Button {requestCreate()} label:{Label("添加安排",systemImage:"plus")}
-                        .buttonStyle(WBButtonStyle(compact:true)).accessibilityIdentifier("fc.calendar.empty.add-action")
+                    Button {model.openNewReminder(on:model.selectedDay)} label:{Label("添加安排",systemImage:"plus")}
+                        .buttonStyle(WBButtonStyle(compact:true)).disabled(model.storageError != nil).accessibilityIdentifier("fc.calendar.empty.add-action")
                 }.frame(maxWidth:.infinity,maxHeight:.infinity)
             } else {
                 let items=selectedItems
                 ForEach(Array(items.enumerated()),id:\.element.id) {index,entry in CalendarAgendaRow(model:model,entry:entry,last:index == items.count-1)}
             }
-        }.accessibilityElement(children:.contain).accessibilityIdentifier("fc.calendar.selectedAgenda")
+        } footer: { EmptyView() }
+            .accessibilityElement(children:.contain).accessibilityIdentifier("fc.calendar.selectedAgenda")
     }
     private var pendingCard:some View {
-        CalendarSideCard(title:"长期待办",symbol:"tray",trailing:pendingItems.isEmpty ? nil:"\(pendingItems.count) 项",scrollIdentifier:"fc.calendar.pending.scroll",empty:pendingItems.isEmpty) {
+        CalendarSideCard(title:"长期待办",symbol:"tray",trailing:pendingItems.isEmpty ? nil:"\(pendingItems.count) 项",scrollIdentifier:"fc.calendar.pending.scroll",empty:pendingItems.isEmpty, headerAction: {
+            addButton("新建长期待办", identifier: "fc.calendar.pending.add") {model.openNewReminder(on:nil)}
+        }) {
             if pendingItems.isEmpty {
                 VStack(spacing:10) {calendarEmpty("暂无长期待办");allRemindersButton}
                     .frame(maxWidth:.infinity,maxHeight:.infinity)
@@ -238,8 +199,13 @@ struct CalendarModuleView:View {
             }
         }.accessibilityElement(children:.contain).accessibilityIdentifier("fc.calendar.pendingReminders")
     }
+    private func addButton(_ label: String, identifier: String, action: @escaping () -> Void) -> some View {
+        Button(action:action) {Image(systemName:"plus")}
+            .buttonStyle(WBIconButtonStyle(size:26)).disabled(model.storageError != nil)
+            .accessibilityLabel(label).help(label).accessibilityIdentifier(identifier)
+    }
     private var allRemindersButton:some View {
-        Button("查看全部提醒"){model.filter = .all;model.search="";model.showReminderList=true}
+        Button("查看全部待办"){model.filter = .all;model.search="";model.showReminderList=true}
             .buttonStyle(WBButtonStyle(compact:true)).accessibilityIdentifier("fc.calendar.pending.all-action")
     }
     private var upcomingRangeLabel:String {
@@ -262,11 +228,11 @@ struct CalendarModuleView:View {
                 WBSelect("全部来源",selection:$upcomingSource,options:sourceOptions).frame(width:146,height:32).accessibilityIdentifier("fc.calendar.upcoming.source")
             }.frame(height:32).padding(.bottom,6)
             let entries=upcomingEntries
-            if model.needsSystemConnection && !entries.isEmpty {connectPrompt(centered:false)}
+            if !model.systemCalendarAvailable && !entries.isEmpty {connectPrompt(centered:false)}
             if entries.isEmpty {
                 VStack(spacing:10) {
                     upcomingMessages
-                    if model.needsSystemConnection {connectPrompt(centered:true)}
+                    if !model.systemCalendarAvailable {connectPrompt(centered:true)}
                     else {calendarEmpty(upcomingSource == "all" ? (upcomingRange == .week ? "未来七天暂无已载入的安排":"本月暂无已载入的安排"):"此来源暂无已载入的安排")}
                 }.frame(maxWidth:.infinity,maxHeight:.infinity)
             } else {
@@ -325,7 +291,7 @@ struct CalendarModuleView:View {
     /// Before the system calendar is connected, the right card offers it (K1).
     private func connectPrompt(centered:Bool)->some View {
         let text="接入系统日历后，这里同时显示"+(upcomingRange == .week ? "七天":"本月")+"日程"
-        let button=Button("接入系统日历") {Task {await model.connectSystemSources()}}
+        let button=Button("接入系统日历") {Task {await model.connect(reminders:false)}}
             .buttonStyle(WBButtonStyle(primary:true,compact:true)).disabled(model.isWorking || model.storageError != nil)
             .accessibilityIdentifier("fc.calendar.connect-system")
         return Group {
@@ -366,18 +332,25 @@ private struct CalendarSectionHeightProbe:View {
     }
 }
 
-private struct CalendarSideCard<Content:View,Footer:View>:View {
+private struct CalendarSideCard<HeaderAction:View,Content:View,Footer:View>:View {
     let title:String
     let symbol:String
     var trailing:String?=nil
     var scrollIdentifier:String=""
     var empty:Bool=false
+    @ViewBuilder var headerAction:()->HeaderAction
     @ViewBuilder var content:()->Content
     @ViewBuilder var footer:()->Footer
     @Environment(\.workbenchPalette) private var palette
     var body:some View {
         VStack(alignment:.leading,spacing:0) {
-            HStack(spacing:7){Image(systemName:symbol).font(.system(size:16)).foregroundStyle(palette.accent);Text(title).font(.system(size:13,weight:.medium));Spacer();if let trailing {Text(trailing).font(.system(size:11)).foregroundStyle(palette.muted)}}.frame(height:22).padding(.bottom,6)
+            HStack(spacing:7) {
+                Image(systemName:symbol).font(.system(size:16)).foregroundStyle(palette.accent)
+                Text(title).font(.system(size:13,weight:.medium))
+                Spacer()
+                if let trailing {Text(trailing).font(.system(size:11)).foregroundStyle(palette.muted)}
+                headerAction()
+            }.frame(minHeight:22).padding(.bottom,6)
             if empty {
                 VStack(spacing:0,content:content).frame(maxWidth:.infinity,maxHeight:.infinity)
             } else {
@@ -389,12 +362,6 @@ private struct CalendarSideCard<Content:View,Footer:View>:View {
         }.padding(14).frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.topLeading).background(WorkbenchMaterialSurface())
     }
 }
-extension CalendarSideCard where Footer==EmptyView {
-    init(title:String,symbol:String,trailing:String?=nil,scrollIdentifier:String="",empty:Bool=false,@ViewBuilder content:@escaping ()->Content) {
-        self.init(title:title,symbol:symbol,trailing:trailing,scrollIdentifier:scrollIdentifier,empty:empty,content:content,footer:{EmptyView()})
-    }
-}
-
 private struct CalendarDayCell:View {
     @ObservedObject var model:CalendarModel
     let date:Date
@@ -547,7 +514,7 @@ private struct CalendarAgendaRow:View {
                         if item.isCompleted {Circle().fill(tint);Image(systemName:"checkmark").font(.system(size:9,weight:.bold)).foregroundStyle(palette.accentText)}
                     }.frame(width:16,height:16).padding(3).contentShape(Rectangle())
                 }.buttonStyle(ClickablePlainButtonStyle()).disabled(!item.isWritable || model.isWorking)
-                    .accessibilityLabel("\(item.isCompleted ? "恢复待办":"完成提醒")：\(item.title)")
+                    .accessibilityLabel("\(item.isCompleted ? "恢复待办":"完成待办")：\(item.title)")
                     .accessibilityIdentifier("fc.calendar.complete."+item.stableID)
             } else {Image(systemName:"calendar").font(.system(size:16)).foregroundStyle(tint).frame(width:22)}
             Button {switch entry {case .reminder(let item):model.selectedReminder=item;case .event(let event):model.selectedEvent=event}} label:{
@@ -659,7 +626,7 @@ struct CalendarDeleteDialog:View {
     let item:ReminderItem
     let dismiss:()->Void
     @Environment(\.workbenchPalette) private var palette
-    var body:some View {CalendarDialog(title:"删除这条提醒？",dismiss:dismiss){Text("「\(item.title)」将从\(item.sourceTitle)移除。删除后可以在列表中撤销。").font(.system(size:12)).foregroundStyle(palette.secondary)} actions:{Spacer();Button("取消",action:dismiss).buttonStyle(WBButtonStyle());Button("删除"){Task {if await model.delete(item){model.selectedReminder=nil;dismiss()}}}.buttonStyle(WBButtonStyle(destructive:true)).disabled(model.isWorking)}}
+    var body:some View {CalendarDialog(title:"删除这条待办？",dismiss:dismiss){Text("「\(item.title)」将从\(item.sourceTitle)移除。删除后可以在列表中撤销。").font(.system(size:12)).foregroundStyle(palette.secondary)} actions:{Spacer();Button("取消",action:dismiss).buttonStyle(WBButtonStyle());Button("删除"){Task {if await model.delete(item){model.selectedReminder=nil;dismiss()}}}.buttonStyle(WBButtonStyle(destructive:true)).disabled(model.isWorking)}}
 }
 
 private struct CalendarReminderDetail:View {
@@ -680,7 +647,7 @@ private struct CalendarReminderDetail:View {
             if item.isWritable {Button("删除"){delete=true}.buttonStyle(WBButtonStyle(destructive:true))}
             Spacer()
             Button("编辑"){model.selectedReminder=nil;model.openReminder(item)}.buttonStyle(WBButtonStyle())
-            if item.isWritable {Button(item.isCompleted ? "恢复待办":"完成提醒"){Task {await model.toggle(item);if model.errorMessage == nil {model.selectedReminder=nil}}}.buttonStyle(WBButtonStyle(primary:true)).disabled(model.isWorking)}
+            if item.isWritable {Button(item.isCompleted ? "恢复待办":"完成待办"){Task {await model.toggle(item);if model.errorMessage == nil {model.selectedReminder=nil}}}.buttonStyle(WBButtonStyle(primary:true)).disabled(model.isWorking)}
         }.workbenchModal(isPresented:$delete){CalendarDeleteDialog(model:model,item:item,dismiss:{delete=false})}
     }
 }
@@ -702,7 +669,7 @@ private struct CalendarEventDetail:View {
             CalendarFact("来源",value:"系统日历 · "+event.calendarName)
             if !event.location.isEmpty {CalendarFact("地点",value:event.location)}
             if !event.notes.isEmpty {Text(event.notes).font(.system(size:12)).foregroundStyle(palette.secondary).textSelection(.enabled)}
-            Text("这是只读系统日程。需要修改时，可前往系统日历。").font(.system(size:11)).foregroundStyle(palette.muted)
+            Text("要修改这条日程，请前往系统日历。").font(.system(size:11)).foregroundStyle(palette.muted)
         } actions:{Spacer();Button("在日历中打开"){model.openSystemCalendar()}.buttonStyle(WBButtonStyle(primary:true))}
     }
 }
@@ -711,14 +678,14 @@ private struct CalendarEventDetail:View {
 private struct CalendarReminderList:View {
     @ObservedObject var model:CalendarModel
     @Environment(\.workbenchPalette) private var palette
-    var body:some View {CalendarDialog(title:"全部提醒",dismiss:{model.showReminderList=false}){
-        HStack(spacing:8){WBSegmentedChoice(selection:$model.filter,options:[ReminderFilter.all,.completed,.undated].map{(value:$0,title:$0 == .all ? "待办":$0.title)});Spacer();WBSelect("提醒来源",selection:$model.reminderListSource,options:[(value:"all",title:"全部来源"),(value:"local",title:"本机提醒"),(value:"system",title:"系统提醒事项")]).frame(width:120)}
+    var body:some View {CalendarDialog(title:"全部待办",dismiss:{model.showReminderList=false}){
+        HStack(spacing:8){WBSegmentedChoice(selection:$model.filter,options:[ReminderFilter.all,.completed,.undated].map{(value:$0,title:$0 == .all ? "待办":$0.title)});Spacer();WBSelect("待办来源",selection:$model.reminderListSource,options:[(value:"all",title:"全部来源"),(value:"local",title:"本机待办"),(value:"system",title:"系统提醒事项")]).frame(width:120)}
         HStack(spacing:7){Image(systemName:"magnifyingglass").foregroundStyle(palette.muted);TextField("搜索标题、备注与来源",text:$model.search).textFieldStyle(.plain)}.modifier(WBFieldSurface())
-        if model.allReminderEntries.isEmpty {Text("暂无提醒").font(.system(size:12)).foregroundStyle(palette.muted).frame(maxWidth:.infinity).padding(.vertical,25)}
+        if model.allReminderEntries.isEmpty {Text("暂无待办").font(.system(size:12)).foregroundStyle(palette.muted).frame(maxWidth:.infinity).padding(.vertical,25)}
         let entries=model.allReminderEntries
         VStack(spacing:0){ForEach(Array(entries.enumerated()),id:\.element.id){index,entry in CalendarAgendaRow(model:model,entry:entry,showTime:false,last:index == entries.count-1)}}
         if let undo=model.undoMessage {HStack{Text(undo).font(.system(size:11));Spacer();Button("撤销"){Task {await model.undoLastChange()}}.buttonStyle(WBButtonStyle(compact:true))}}
-    } actions:{Spacer();Button("新建提醒"){model.showReminderList=false;model.openNewReminder()}.buttonStyle(WBButtonStyle(primary:true))}}
+    } actions:{Spacer();Button("新建待办"){model.showReminderList=false;model.openNewReminder(on:nil)}.buttonStyle(WBButtonStyle(primary:true))}}
 }
 
 private struct CalendarSourcesPage:View {
@@ -757,17 +724,17 @@ private struct CalendarSourcesPage:View {
                     WBSettingRow(title:"地区与日期",subtitle:"按中国大陆民用日期标注，不随显示时区偏移") { WBStatusPill(title:"中国大陆") }
                 }
                 WBCard(title:"本机内容",symbol:"internaldrive",spacing:0) {
-                    WBSettingRow(title:"本机提醒",subtitle:"保存在此设备，无需日历权限",showsDivider:false) {
+                    WBSettingRow(title:"本机待办",subtitle:"保存在此设备，无需日历权限",showsDivider:false) {
                         WBStatusPill(title:model.storageError == nil ? "可用":"数据不可用",good:model.storageError == nil)
                     }
-                    WBSettingRow(title:"提醒通知",subtitle:"不授权通知也可以保存提醒") {
+                    WBSettingRow(title:"提醒通知",subtitle:"可为定时待办开启通知") {
                         Button(model.preferences.notificationsEnabled && model.notificationAccess == .granted ? "已允许 · 管理":"管理通知"){model.showNotifications=true}.buttonStyle(WBButtonStyle(compact:true))
                     }
                 }
                 // Supporting copy sits on the note backing (现行规范 3.4).
                 WBPageNote {
                     VStack(alignment:.leading,spacing:4) {
-                        Text("日程直接读取系统日历，提醒事项可在原系统列表中创建、编辑与完成。断开只停止同步，不删除系统内容；原有本机提醒也不会自动迁移。节假日资料按年度载入，不推算未知年份的调休。")
+                        Text("日程可保存到可写的系统日历，待办可保存在本机或系统提醒列表。断开连接后，系统记录与原有本机待办仍保留在各自来源。节假日资料按年度载入，不推算未知年份的调休。")
                             .fixedSize(horizontal:false,vertical:true)
                         HStack(spacing:12) {
                             Link(WorkbenchChinaHolidays.sourceTitle,destination:WorkbenchChinaHolidays.sourceURL)
@@ -792,7 +759,6 @@ private struct CalendarSourcesPage:View {
             connectionControls(reminders:false)
         }.onChange(of: model.preferences.calendarConnected) { _, _ in calendarsExpanded = false; sourceSearch = "" }
     }
-    /// One calendar per 36-point row; "只读显示" is already in the system row's state (D4).
     @ViewBuilder private var calendarSourceList: some View {
         if model.preferences.calendarConnected && model.calendarAccess == .granted {
             VStack(alignment: .leading, spacing: 6) {
@@ -834,10 +800,10 @@ private struct CalendarSourcesPage:View {
         let connected = reminders ? model.preferences.remindersConnected : model.preferences.calendarConnected
         if model.connectingSource == (reminders ? .reminders : .calendar) { return "正在请求授权" }
         let ready = connected && access == .granted
-        let state = ready ? (reminders ? "已连接" : "已连接 · 只读") : connected ? "权限已关闭" : access == .denied ? "未连接 · 未授权" : access == .restricted ? "受限" : "未连接"
+        let state = ready ? "已连接" : connected ? "权限已关闭" : access == .denied ? "未连接 · 未授权" : access == .restricted ? "受限" : "未连接"
         let detail: String
         if reminders { detail = ready ? "可在可写列表中创建与完成提醒" : "接入后可在可写列表中创建与完成提醒" }
-        else { detail = ready ? "显示 \(model.calendarSources.filter { model.isSourceVisible($0.id) }.count) / \(model.calendarSources.count) 个日历" : "读取日程，保留原日历的来源与只读状态" }
+        else { detail = ready ? "显示 \(model.calendarSources.filter { model.isSourceVisible($0.id) }.count) / \(model.calendarSources.count) 个日历" : "接入后可查看日程并保存至可写日历" }
         return state + " · " + detail
     }
     private func connectionControls(reminders: Bool) -> some View {

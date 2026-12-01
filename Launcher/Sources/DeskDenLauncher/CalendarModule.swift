@@ -26,10 +26,59 @@ import LauncherCore
         }
     }
     func events(in interval:DateInterval) throws -> [CalendarEventItem] {
+        try events(in: interval, calendar: .current)
+    }
+    func events(in interval: DateInterval, calendar: Calendar) throws -> [CalendarEventItem] {
         guard access(reminders:false) == .granted else { throw ReminderError.unavailable("尚未允许读取系统日历。") }
-        return store.events(matching:store.predicateForEvents(withStart:interval.start,end:interval.end,calendars:nil)).map { event in
-            CalendarEventItem(id:"\(event.calendarItemIdentifier):\(event.startDate.timeIntervalSince1970)",title:event.title ?? "未命名日程",notes:event.notes ?? "",start:event.startDate,end:event.endDate,isAllDay:event.isAllDay,calendarName:event.calendar.title,location:event.location ?? "",calendarID:event.calendar.calendarIdentifier)
-        }.sorted { $0.start < $1.start }
+        var local = calendar
+        local.timeZone = .current
+        // Fetch both the absolute range (timed events) and its equivalent civil
+        // days in EventKit's zone (floating events), then filter in the display zone.
+        let localStart = CalendarEventItem.dayStart(interval.start, from: calendar, to: local)
+        let endDay = CalendarEventItem.dayStart(interval.end, from: calendar, to: local)
+        let endsAtMidnight = interval.end == calendar.startOfDay(for: interval.end)
+        let localEnd = endsAtMidnight ? endDay : (local.dateInterval(of: .day, for: endDay)?.end ?? interval.end)
+        let predicate = store.predicateForEvents(withStart: min(interval.start, localStart),
+                                                  end: max(interval.end, localEnd), calendars: nil)
+        return store.events(matching: predicate).map { value($0, local: local, display: calendar) }
+            .filter { $0.start < interval.end && max($0.end, $0.start.addingTimeInterval(1)) > interval.start }
+            .sorted { $0.start < $1.start }
+    }
+    private func value(_ event: EKEvent, local: Calendar, display: Calendar) -> CalendarEventItem {
+        CalendarEventItem(id:"\(event.calendarItemIdentifier):\(event.startDate.timeIntervalSince1970)",title:event.title ?? "未命名日程",notes:event.notes ?? "",start:event.startDate,end:event.endDate,isAllDay:event.isAllDay,calendarName:event.calendar.title,location:event.location ?? "",calendarID:event.calendar.calendarIdentifier)
+            .projected(from: local, to: display)
+    }
+    func writableEventCalendars() -> [CalendarSourceDescriptor] {
+        guard access(reminders: false) == .granted else { return [] }
+        let defaultID = store.defaultCalendarForNewEvents?.calendarIdentifier
+        return store.calendars(for: .event).filter(\.allowsContentModifications).sorted { lhs, rhs in
+            if (lhs.calendarIdentifier == defaultID) != (rhs.calendarIdentifier == defaultID) {
+                return lhs.calendarIdentifier == defaultID
+            }
+            return lhs.title.localizedStandardCompare(rhs.title) == .orderedAscending
+        }.map { CalendarSourceDescriptor(id: $0.calendarIdentifier, title: $0.title, account: $0.source.title) }
+    }
+    func createEvent(_ item: CalendarEventItem, in calendar: Calendar) throws -> CalendarEventItem {
+        guard access(reminders: false) == .granted else {
+            throw ReminderError.unavailable("日历权限已关闭，请重新接入系统日历。")
+        }
+        guard let id = item.calendarID, let destination = store.calendar(withIdentifier: id),
+              destination.allowedEntityTypes.contains(.event), destination.allowsContentModifications else {
+            throw ReminderError.unavailable("所选日历不可写入，请重新选择。")
+        }
+        var local = calendar
+        local.timeZone = .current
+        let dates = item.projected(from: calendar, to: local)
+        let event = EKEvent(eventStore: store)
+        event.calendar = destination
+        event.title = item.title
+        event.notes = item.notes.isEmpty ? nil : item.notes
+        event.isAllDay = item.isAllDay
+        event.timeZone = item.isAllDay ? nil : calendar.timeZone
+        event.startDate = dates.start
+        event.endDate = dates.end
+        try store.save(event, span: .thisEvent, commit: true)
+        return value(event, local: local, display: calendar)
     }
     func calendarSources() -> [CalendarSourceDescriptor] {
         guard access(reminders:false) == .granted else {return []}
@@ -230,6 +279,7 @@ private struct CalendarDisplayPreferences:Codable {
     @Published private(set) var remindersAccess:CalendarAccess = .notDetermined
     @Published private(set) var notificationAccess:CalendarAccess = .notDetermined
     @Published private(set) var writableCalendars:[ReminderCalendar] = []
+    @Published private(set) var writableEventCalendars: [CalendarSourceDescriptor] = []
     @Published var selectedDay=Date()
     @Published var displayedMonth=Date()
     @Published var filter:ReminderFilter = .day
@@ -370,20 +420,63 @@ private struct CalendarDisplayPreferences:Codable {
         } catch {errorMessage="无法保存日历显示偏好：\(error.localizedDescription)";return false}
     }
     var connectedSourceCount:Int { (preferences.calendarConnected && calendarAccess == .granted ? 1:0)+(preferences.remindersConnected && remindersAccess == .granted ? 1:0) }
+    var systemCalendarAvailable: Bool { preferences.calendarConnected && calendarAccess == .granted }
     var systemRemindersAvailable:Bool {preferences.remindersConnected && remindersAccess == .granted}
     var shouldPresentOperationError:Bool {errorMessage != nil && editor == nil && !showNotifications && !isWorking}
     var needsSystemConnection:Bool {!(preferences.calendarConnected && calendarAccess == .granted && systemRemindersAvailable)}
     var canRecoverBackup:Bool { (try? store.decode(Data(contentsOf:store.backupURL))) != nil }
     func count(on day:Date) -> Int { ReminderQueries.entries(reminders:reminders,events:visibleCalendarEvents,filter:.day,day:day,calendar:displayCalendar).count }
     func openNewReminder() {
+        openNewReminder(on: filter == .undated ? nil : selectedDay)
+    }
+    func openNewReminder(on day: Date?) {
         guard storageError == nil else { errorMessage=storageError; return }
         errorMessage=nil
-        let due=filter == .undated ? nil:ReminderDue(date:selectedDay,includesTime:false,calendar:displayCalendar)
+        let due = day.map { ReminderDue(date: $0, includesTime: false, calendar: displayCalendar) }
         // New content follows the connected system list. Existing local reminders
         // retain their identity and are never copied to EventKit implicitly.
         let destination=systemRemindersAvailable ? writableCalendars.first:nil
-        let item=ReminderItem(origin:systemRemindersAvailable ? .system:.local,calendarID:destination?.id,calendarName:destination?.title,title:"",due:due)
-        editor=CalendarReminderDraft(item:item,creating:true,defaultDate:selectedDay,calendar:displayCalendar)
+        let item=ReminderItem(origin:destination == nil ? .local:.system,calendarID:destination?.id,calendarName:destination?.title,title:"",due:due)
+        editor=CalendarReminderDraft(item:item,creating:true,defaultDate:day ?? Date(),calendar:displayCalendar)
+    }
+    func makeEventDraft(for initial: CalendarReminderDraft) -> CalendarEventDraft {
+        CalendarEventDraft(id: initial.id, title: initial.item.title, notes: initial.item.notes,
+                           day: initial.date, calendar: initial.calendar, calendarID: writableEventCalendars.first?.id,
+                           now: initial.deadlineAnchor)
+    }
+    func saveEventDraft(_ draft: CalendarEventDraft) async -> Bool {
+        guard !isWorking, let active = editor, active.creating, active.id == draft.id else { return false }
+        isWorking = true
+        defer { isWorking = false }
+        do {
+            let item = try draft.event()
+            guard preferences.calendarConnected, refreshSourceAccess(reminders: false) == .granted else {
+                writableEventCalendars = []
+                throw ReminderError.unavailable("尚未接入可用的系统日历，请先允许访问。")
+            }
+            writableEventCalendars = system.writableEventCalendars()
+            guard writableEventCalendars.contains(where: { $0.id == item.calendarID }) else {
+                throw ReminderError.unavailable("所选日历已不可写入，请重新选择。")
+            }
+            let saved = try system.createEvent(item, in: draft.calendar)
+            invalidateReadsAfterWriting(.system)
+            let projected = saved.projected(from: draft.calendar, to: displayCalendar)
+            selectedDay = projected.start
+            displayedMonth = projected.start
+            filter = .day
+            errorMessage = nil
+            editor = nil
+            undo = nil
+            undoMessage = nil
+            // A source can be writable even when the user has hidden it. Show
+            // the saved record without changing that display preference.
+            if !isSourceVisible(saved.calendarID ?? saved.calendarName) { selectedEvent = projected }
+            await refresh()
+            return true
+        } catch {
+            errorMessage = error.localizedDescription
+            return false
+        }
     }
     func openReminder(_ reminder:ReminderItem) { errorMessage=nil; editor=CalendarReminderDraft(item:reminder,creating:false,defaultDate:selectedDay,calendar:displayCalendar) }
     func cancelEditor() {
@@ -405,20 +498,21 @@ private struct CalendarDisplayPreferences:Codable {
         defer {if version == refreshVersion {isLoading=false}}
         calendarAccess=system.access(reminders:false); remindersAccess=system.access(reminders:true)
         if preferences.calendarConnected && calendarAccess == .granted {
-            do { events=try system.events(in:eventInterval) } catch { errorMessage="系统日历读取失败：\(error.localizedDescription)" }
+            do { events=try system.events(in:eventInterval, calendar:displayCalendar) } catch { errorMessage="系统日历读取失败：\(error.localizedDescription)" }
             // Overview and desktop cards must keep today's events even while the
             // calendar page browses a different month. Query a separate bounded day.
             if let today=displayCalendar.dateInterval(of:.day,for:Date()) {
-                do { todayEvents=try system.events(in:today) } catch { errorMessage="今日系统日历读取失败：\(error.localizedDescription)" }
+                do { todayEvents=try system.events(in:today, calendar:displayCalendar) } catch { errorMessage="今日系统日历读取失败：\(error.localizedDescription)" }
             }
             let interval=overviewInterval
-            do {overviewEventValues=try system.events(in:interval);overviewLoadedInterval=interval;overviewReadError=nil}
+            do {overviewEventValues=try system.events(in:interval, calendar:displayCalendar);overviewLoadedInterval=interval;overviewReadError=nil}
             catch {overviewLoadedInterval=nil;overviewReadError="日程读取失败";errorMessage="首页七天日历读取失败：\(error.localizedDescription)"}
             calendarSources=system.calendarSources()
+            writableEventCalendars = system.writableEventCalendars()
             let known=Set(calendarSources.map(\.id))
             let inferred=Dictionary(grouping:events+todayEvents+overviewEventValues,by:{$0.calendarID ?? $0.calendarName})
             calendarSources += inferred.filter {!known.contains($0.key)}.map {CalendarSourceDescriptor(id:$0.key,title:$0.value.first?.calendarName ?? "系统日历")}.sorted {$0.title < $1.title}
-        } else {events=[];todayEvents=[];overviewEventValues=[];overviewLoadedInterval=nil;calendarSources=[];overviewReadError=nil}
+        } else {events=[];todayEvents=[];overviewEventValues=[];overviewLoadedInterval=nil;calendarSources=[];writableEventCalendars=[];overviewReadError=nil}
         if preferences.remindersConnected && remindersAccess == .granted {
             do {
                 let loaded=try await system.reminders()
@@ -450,7 +544,7 @@ private struct CalendarDisplayPreferences:Codable {
                 let task=Task { @MainActor in
                     var result=MiniReadResult()
                     if key.calendarConnected && system.access(reminders:false) == .granted {
-                        do {result.events=try system.events(in:interval)}
+                        do {result.events=try system.events(in:interval, calendar:miniCalendar)}
                         catch {result.eventError="日程读取失败"}
                     } else {result.events=[]}
                     if key.remindersConnected && system.access(reminders:true) == .granted {
@@ -561,7 +655,7 @@ private struct CalendarDisplayPreferences:Codable {
             // disconnected state. Existing system items are never deleted.
             refreshVersion += 1
             if reminders {systemReminders=[];writableCalendars=[];if selectedReminder?.origin == .system {selectedReminder=nil}}
-            else {events=[];todayEvents=[];overviewEventValues=[];overviewLoadedInterval=nil;calendarSources=[];selectedEvent=nil}
+            else {events=[];todayEvents=[];overviewEventValues=[];overviewLoadedInterval=nil;calendarSources=[];writableEventCalendars=[];selectedEvent=nil}
             await refresh()
         } catch { errorMessage=error.localizedDescription }
     }

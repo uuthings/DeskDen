@@ -108,6 +108,40 @@ final class CalendarWorkspaceQueriesTests: XCTestCase {
         ]
         XCTAssertEqual(CalendarWorkspaceQueries.upcoming(reminders: items, events: [], interval: .init(start: start, end: end), calendar: ny).map(\.id), ["local:seventh"])
     }
+    func testAllDayDraftIncludesLastDayAcrossDSTAndPreservesDatesInOtherZones() throws {
+        let seattle = calendar("America/Los_Angeles"), beijing = calendar("Asia/Shanghai")
+        let selectedDay = date(1, month: 11, in: seattle)
+        var draft = CalendarEventDraft(title: "  长周末  ", day: selectedDay, calendar: seattle, calendarID: "work")
+        draft.isAllDay = true
+        draft.start = selectedDay
+        draft.end = selectedDay
+        let saved = try draft.event()
+        XCTAssertEqual(saved.title, "长周末")
+        XCTAssertEqual(saved.end, date(2, month: 11, in: seattle))
+        XCTAssertEqual(saved.end.timeIntervalSince(saved.start), 25 * 3600)
+        draft.end = date(2, month: 11, in: seattle)
+        let trip = try draft.event()
+        let local = trip.projected(from: seattle, to: beijing)
+        XCTAssertEqual(local.start, date(1, month: 11, in: beijing))
+        XCTAssertEqual(local.end, date(3, month: 11, in: beijing))
+        XCTAssertEqual(local.projected(from: beijing, to: seattle), trip)
+        XCTAssertFalse(trip.occurs(on: date(3, month: 11, in: seattle), calendar: seattle))
+    }
+
+    func testEventDraftValidatesRequiredFieldsAndTimedOrAllDayRanges() throws {
+        var draft = CalendarEventDraft(day: date(20), calendar: utc, now: date(19))
+        XCTAssertThrowsError(try draft.event())
+        draft.title = "会议"
+        XCTAssertThrowsError(try draft.event())
+        draft.calendarID = "work"
+        let meeting = try draft.event()
+        XCTAssertEqual(meeting.projected(from: utc, to: calendar("Asia/Shanghai")), meeting)
+        draft.end = draft.start
+        XCTAssertThrowsError(try draft.event())
+        draft.isAllDay = true
+        draft.end = date(19)
+        XCTAssertThrowsError(try draft.event())
+    }
     func testEqualTimeOrderingIsStableAcrossProviderOrder() {
         let items = [reminder("b", day: 20), reminder("a", day: 20)]
         let events = [event("b", start: date(20, hour: 12), end: date(20, hour: 13)), event("a", start: date(20, hour: 12), end: date(20, hour: 13))]
