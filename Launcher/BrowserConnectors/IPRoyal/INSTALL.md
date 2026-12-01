@@ -29,3 +29,7 @@ Optional Chrome connector for DeskDen on macOS. Requires DeskDen 0.3.0 or later 
 在 Chrome 移除扩展后，可删除当前用户 `Library/Application Support/Google/Chrome/NativeMessagingHosts/com.uuthings.deskden.iproyal.json` 和 `Library/Application Support/DeskDen/Connectors/IPRoyal` 下的本机组件，再删除本连接包。不会删除方寸资料或影响 IPRoyal 账户。
 
 Source and details: https://github.com/uuthings/DeskDen/tree/main/Launcher/BrowserConnectors/IPRoyal
+
+## License
+
+DeskDen's connector code and installer use the Apache License 2.0. Distributed kits include the license at the top level and inside Extension. IPRoyal and Chrome are trademarks of their respective owners.

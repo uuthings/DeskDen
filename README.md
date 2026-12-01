@@ -33,4 +33,4 @@ App 最低运行系统为 macOS 14；从源码构建需要 **Xcode 27.0（Swift 
 
 [模块化 Mini](docs/mini-dashboard.md)支持配置、拖动和排列小卡片；[多来源用量与额度](docs/provider-usage.md)分别展示服务余额与重置周期。DeskDen IPRoyal Connector 需要手动安装并登录官方控制台，搬瓦工使用实例 API 凭据；不包含预设账号或代理配置。
 
-本仓库由维护者直接维护，不接受 Pull Request；问题反馈使用 Issues。目前尚未指定开源许可证，源码公开本身不额外授予开源许可。
+本仓库由维护者直接维护，不接受 Pull Request；问题反馈使用 Issues。当前自有源码采用 [Apache License 2.0](LICENSE)。v0.7.2 及此前发布的版本保留当时的许可状态。第三方组件、服务标识和历史背景素材的范围见[随包声明](Launcher/Resources/ThirdPartyNotices.txt)。

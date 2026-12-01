@@ -107,6 +107,11 @@ final class ProviderUsageBrowserBridge {
                       try source.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink != true else { throw ProviderUsageFailure.storage }
                 try manager.copyItem(at: source, to: extensionDirectory.appendingPathComponent(file))
             }
+            guard let license = Bundle.main.url(forResource: "LICENSE", withExtension: nil) else {
+                throw ProviderUsageFailure.storage
+            }
+            try manager.copyItem(at: license, to: target.appendingPathComponent("LICENSE"))
+            try manager.copyItem(at: license, to: extensionDirectory.appendingPathComponent("LICENSE"))
             let wrapper = target.appendingPathComponent("native-host.command")
             let command = "#!/bin/sh\nexec " + shellQuote(executable.path) + " --provider-usage-browser-host --provider-usage-browser-directory " + shellQuote(bridgeDirectory.path) + " \"$@\"\n"
             try writeKit(Data(command.utf8), to: wrapper, permissions: 0o700)

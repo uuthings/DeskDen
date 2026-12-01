@@ -55,3 +55,7 @@ MAIN 与 ISOLATED 使用不同的校验脚本路径，避免浏览器跨执行�
 真实 Chrome 扩展安装、权限确认、已有登录会话、Google 登录跳转及服务商页面联调须由用户完成安装后验收。自动化模拟通过不等于这些项目已验证。控制台内部接口可能变化，当前实现不会退化为读取认证信息或任意请求。
 
 Chrome 官方机制：[内容脚本](https://developer.chrome.com/docs/extensions/develop/concepts/content-scripts)、[Native Messaging](https://developer.chrome.com/docs/extensions/develop/concepts/native-messaging)。
+
+## License
+
+DeskDen's connector code and installer use the Apache License 2.0. Distributed kits include the license at the top level and inside Extension. IPRoyal and Chrome are trademarks of their respective owners.

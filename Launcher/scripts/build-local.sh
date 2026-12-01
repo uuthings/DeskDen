@@ -33,7 +33,7 @@ for name in connector_files:
     path = connector_root / name
     if not path.is_file() or path.is_symlink():
         raise SystemExit(f'Missing regular connector template: BrowserConnectors/IPRoyal/{name}')
-required = ['Info.plist', 'PanelLogo.png', 'AppIcon.icns', 'AppIcons/desk.icns', 'AppIcons/desk-small.png', 'AppIcons/desk-small-1x.png', 'AppIcons/desk-menubar.png', 'AppIcons/desk-menubar-1x.png', 'Workbench/cyan-amber.jpg', 'Workbench/ink-gold.jpg', 'Workbench/mist-jade.jpg', 'Workbench/peach-dune.jpg', 'Workbench/indigo-tide.jpg', 'Workbench/amethyst-night.jpg', 'Workbench/ar-world.jpg',
+required = ['ThirdPartyNotices.txt', 'Info.plist', 'PanelLogo.png', 'AppIcon.icns', 'AppIcons/desk.icns', 'AppIcons/desk-small.png', 'AppIcons/desk-small-1x.png', 'AppIcons/desk-menubar.png', 'AppIcons/desk-menubar-1x.png', 'Workbench/cyan-amber.jpg', 'Workbench/ink-gold.jpg', 'Workbench/mist-jade.jpg', 'Workbench/peach-dune.jpg', 'Workbench/indigo-tide.jpg', 'Workbench/amethyst-night.jpg', 'Workbench/ar-world.jpg',
             'Workbench/thunder-cabin.jpg', 'Workbench/qingbi-chenwu.jpg', 'Workbench/yuebai-yunhai.jpg',
             'Workbench/nuanxia-xuanshan.jpg', 'Workbench/claude.png', 'Workbench/chatgpt.png', 'Workbench/deepseek.png']
 for name in required:
@@ -47,7 +47,7 @@ if qa_keys.intersection(info):
     raise SystemExit('Production Info.plist contains QA keys: ' + ', '.join(sorted(qa_keys.intersection(info))))
 if info.get('CFBundleExecutable') != 'DeskDenLauncher':
     raise SystemExit('Unexpected production executable name')
-paths = [root / 'Package.swift', root / 'Signing/DeskDen.entitlements', root / 'Signing/DeskDen-Debug.entitlements']
+paths = [root.parent / 'LICENSE', root / 'Package.swift', root / 'Signing/DeskDen.entitlements', root / 'Signing/DeskDen-Debug.entitlements']
 paths.extend(connector_root / name for name in connector_files)
 for directory, pattern in [('Sources', '*.swift'), ('Tests', '*.swift'), ('scripts', '*.sh'), ('scripts', '*.py'), ('scripts', '*.swift'), ('Resources', '*')]:
     paths.extend(path for path in (root / directory).rglob(pattern) if path.is_file())
@@ -71,6 +71,8 @@ cp "$binary_dir/DeskDenLauncher" "$app_path/Contents/MacOS/DeskDenLauncher"
 cp "$PWD/Resources/Info.plist" "$app_path/Contents/Info.plist"
 cp "$PWD/Resources/PanelLogo.png" "$app_path/Contents/Resources/PanelLogo.png"
 cp "$PWD/Resources/AppIcon.icns" "$app_path/Contents/Resources/AppIcon.icns"
+cp ../LICENSE "$app_path/Contents/Resources/LICENSE"
+cp Resources/ThirdPartyNotices.txt "$app_path/Contents/Resources/ThirdPartyNotices.txt"
 mkdir -p "$app_path/Contents/Resources/AppIcons"
 for icon_resource in desk.icns desk-small.png desk-small-1x.png desk-menubar.png desk-menubar-1x.png; do
     cp "$PWD/Resources/AppIcons/$icon_resource" "$app_path/Contents/Resources/AppIcons/$icon_resource"
@@ -108,7 +110,7 @@ connector_files = sys.argv[3:]
 if connector_root.is_symlink() or connector_root.parent.is_symlink():
     raise SystemExit('Connector template directory became a symbolic link')
 before = json.loads((evidence / 'source-inputs-before.json').read_text())
-paths = [root / 'Package.swift', root / 'Signing/DeskDen.entitlements', root / 'Signing/DeskDen-Debug.entitlements']
+paths = [root.parent / 'LICENSE', root / 'Package.swift', root / 'Signing/DeskDen.entitlements', root / 'Signing/DeskDen-Debug.entitlements']
 paths.extend(connector_root / name for name in connector_files)
 for directory, pattern in [('Sources', '*.swift'), ('Tests', '*.swift'), ('scripts', '*.sh'), ('scripts', '*.py'), ('scripts', '*.swift'), ('Resources', '*')]:
     paths.extend(path for path in (root / directory).rglob(pattern) if path.is_file())
@@ -124,9 +126,9 @@ after = dict(before, files=files)
 (evidence / 'source-inputs-after.json').write_text(json.dumps(after, ensure_ascii=False, indent=2) + '\n')
 if before != after:
     raise SystemExit('Source inputs changed during the build; this candidate is not verified')
-resources = ['PanelLogo.png', 'AppIcon.icns', 'AppIcons/desk.icns', 'AppIcons/desk-small.png', 'AppIcons/desk-small-1x.png', 'AppIcons/desk-menubar.png', 'AppIcons/desk-menubar-1x.png', 'Workbench/cyan-amber.jpg', 'Workbench/ink-gold.jpg', 'Workbench/mist-jade.jpg', 'Workbench/peach-dune.jpg', 'Workbench/indigo-tide.jpg', 'Workbench/amethyst-night.jpg', 'Workbench/ar-world.jpg', 'Workbench/thunder-cabin.jpg', 'Workbench/qingbi-chenwu.jpg', 'Workbench/yuebai-yunhai.jpg', 'Workbench/nuanxia-xuanshan.jpg', 'Workbench/claude.png', 'Workbench/chatgpt.png', 'Workbench/deepseek.png']
+resources = ['ThirdPartyNotices.txt', 'PanelLogo.png', 'AppIcon.icns', 'AppIcons/desk.icns', 'AppIcons/desk-small.png', 'AppIcons/desk-small-1x.png', 'AppIcons/desk-menubar.png', 'AppIcons/desk-menubar-1x.png', 'Workbench/cyan-amber.jpg', 'Workbench/ink-gold.jpg', 'Workbench/mist-jade.jpg', 'Workbench/peach-dune.jpg', 'Workbench/indigo-tide.jpg', 'Workbench/amethyst-night.jpg', 'Workbench/ar-world.jpg', 'Workbench/thunder-cabin.jpg', 'Workbench/qingbi-chenwu.jpg', 'Workbench/yuebai-yunhai.jpg', 'Workbench/nuanxia-xuanshan.jpg', 'Workbench/claude.png', 'Workbench/chatgpt.png', 'Workbench/deepseek.png']
 connector_resources = ['BrowserConnectors/IPRoyal/' + name for name in connector_files]
-expected = {'Contents/Info.plist': root / 'Resources/Info.plist'}
+expected = {'Contents/Info.plist': root / 'Resources/Info.plist', 'Contents/Resources/LICENSE': root.parent / 'LICENSE'}
 expected.update({'Contents/Resources/' + name: root / 'Resources' / name for name in resources})
 expected.update({'Contents/Resources/' + name: root / name for name in connector_resources})
 for name, source in expected.items():
@@ -138,7 +140,7 @@ qa_keys = {'DeskDenDeviceAcceptance', 'DeskDenDeviceAcceptanceProfile', 'DeskDen
 if qa_keys.intersection(info):
     raise SystemExit('The bundled Info.plist contains QA keys')
 actual_resources = {path.relative_to(app / 'Contents/Resources').as_posix() for path in (app / 'Contents/Resources').rglob('*') if path.is_file()}
-if actual_resources != set(resources + connector_resources):
+if actual_resources != set(resources + connector_resources + ['LICENSE']):
     raise SystemExit('The production bundle resource set is incomplete or contains unexpected files')
 bundle = {}
 for path in sorted(app.rglob('*')):

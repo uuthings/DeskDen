@@ -41,6 +41,13 @@ def main():
             if path.is_symlink() or not path.is_file():
                 raise ValueError('Invalid template file')
             shutil.copyfile(path, ext / name)
+        # Use the license of the connector being exported, including when
+        # the host app selected by the user is an older installation.
+        resource_root = source.parents[1]
+        license_root = resource_root if resource_root.name == 'Resources' else source.parents[2]
+        license_file = license_root / 'LICENSE'
+        shutil.copyfile(license_file, output / 'LICENSE')
+        shutil.copyfile(license_file, ext / 'LICENSE')
         wrapper = output / 'native-host.command'
         wrapper.write_text('#!/bin/sh\nexec ' + shlex.quote(str(executable)) + ' --provider-usage-browser-host --provider-usage-browser-directory ' + shlex.quote(str(bridge)) + ' "$@"\n')
         wrapper.chmod(0o700)

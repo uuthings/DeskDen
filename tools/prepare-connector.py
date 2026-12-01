@@ -23,7 +23,8 @@ def prepare(output):
         raise ValueError('Unexpected connector name or version')
     files = runpy.run_path(str(SOURCE / 'prepare-kit.py'))['FILES']
     entries = {'Extension/' + name: SOURCE / name for name in files}
-    entries.update({'install.command': SOURCE / 'install.command', 'README.md': SOURCE / 'INSTALL.md'})
+    entries.update({'LICENSE': ROOT / 'LICENSE', 'Extension/LICENSE': ROOT / 'LICENSE',
+                    'install.command': SOURCE / 'install.command', 'README.md': SOURCE / 'INSTALL.md'})
     payload = {}
     for name, path in entries.items():
         if path.is_symlink() or not path.is_file():

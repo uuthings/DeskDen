@@ -596,6 +596,10 @@ import LauncherCore
                 check(manifest?["allowed_origins"] as? [String] == [ProviderUsageBrowserProtocol.extensionOrigin], "bundled exporter restricts its native host to the exact extension")
                 check(FileManager.default.isExecutableFile(atPath: kit.appendingPathComponent("native-host.command").path)
                     && FileManager.default.fileExists(atPath: kit.appendingPathComponent("Extension/manifest.json").path), "bundled exporter includes an executable wrapper and extension resources")
+                let license = try Data(contentsOf: Bundle.main.bundleURL.appendingPathComponent("Contents/Resources/LICENSE"))
+                let kitLicense = try Data(contentsOf: kit.appendingPathComponent("LICENSE"))
+                let extensionLicense = try Data(contentsOf: kit.appendingPathComponent("Extension/LICENSE"))
+                check(kitLicense == license && extensionLicense == license, "exported kit and extension preserve the bundled license")
                 let installationGuide = try String(contentsOf: kit.appendingPathComponent("INSTALL.md"), encoding: .utf8)
                 check(installationGuide.contains("/bin/sh") && installationGuide.contains("INSTALL"),
                       "bundled exporter preserves the linked installation guide and explicit legacy script steps")

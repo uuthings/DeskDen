@@ -16,4 +16,4 @@ The pre-commit gate checks the complete actual Git index. Commit titles use Engl
 
 These checks do not prove that information has never leaked. Passwords, private keys, exported keychains, account sessions and private raw distribution logs must not be committed.
 
-Only the maintainer submits to this repository; Pull Requests are disabled. Issues remain available for feedback. Source browsing, cloning and platform fork settings are managed independently. No open-source license has been selected.
+Only the maintainer submits to this repository; Pull Requests are disabled. Issues remain available for feedback. Source browsing, cloning and platform fork settings are managed independently. DeskDen's own source is licensed under the [Apache License 2.0](../LICENSE). Releases through v0.7.2 retain their original terms. The App includes LICENSE and [third-party notices](../Launcher/Resources/ThirdPartyNotices.txt). Connector kits include the project license with the installer and the extension.

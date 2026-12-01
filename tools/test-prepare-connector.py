@@ -16,6 +16,9 @@ class ConnectorPackageTests(unittest.TestCase):
             first, second = PREPARE(root / 'first'), PREPARE(root / 'second')
             self.assertEqual(first['sha256'], second['sha256'])
             with zipfile.ZipFile(root / 'first' / first['file']) as z:
+                license_text = (Path(__file__).resolve().parents[1] / 'LICENSE').read_bytes()
+                for location in ('LICENSE', 'Extension/LICENSE'):
+                    self.assertEqual(z.read('DeskDen-IPRoyal-Connector/' + location), license_text)
                 names = z.namelist()
                 self.assertEqual(len(names), len(set(names)))
                 self.assertTrue(all(n.startswith('DeskDen-IPRoyal-Connector/') for n in names))
