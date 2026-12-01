@@ -9,6 +9,31 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
         <description>Official signed software updates for DeskDen.</description>
         <language>zh-CN</language>
         <item>
+            <title>0.7.2</title>
+            <pubDate>Tue, 01 Dec 2026 06:54:27 GMT</pubDate>
+            <sparkle:version>11</sparkle:version>
+            <sparkle:shortVersionString>0.7.2</sparkle:shortVersionString>
+            <sparkle:fullReleaseNotesLink>https://github.com/uuthings/DeskDen/releases/tag/v0.7.2</sparkle:fullReleaseNotesLink>
+            <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+            <description sparkle:format="plain-text"><![CDATA[六款主题现在分别使用自己的收发配色。网络监控的「流量历史」可以按天、按周或查看累计总量，点选日期或周即可查看下载、上传和有效采集时长。
+
+Mini 将存储空间和统一内存合为一张卡，最近待办占据下半列。点击容量卡进入设备总览，点击 CPU 使用率进入详情。IPRoyal 可在 Mini 设置中单独开启。
+
+「用量与额度」的卡片按显示名称排列，中文按拼音排序。每个来源可单独暂停。暂停会保留上次读数，并停止后台和手动刷新。
+
+日历中可以直接创建待办或日程，选择日期后会带入新建表单。Mini 的天气入口可直接更换城市。私密文本的新建按钮移到搜索框旁，分类可在编辑标题行更改。
+
+Each theme now has its own download and upload colors. In Network Monitor, switch Traffic History between daily, weekly and cumulative views. Select a day or week to inspect downloads, uploads and the time recorded.
+
+Mini combines storage and unified memory in one card, with upcoming tasks below. Click the capacity card for the device overview or CPU usage for its details. You can enable IPRoyal separately in Mini settings.
+
+Usage cards are sorted by display name, using pinyin for Chinese names. Pause an individual source to stop background and manual refreshes while keeping its last reading.
+
+Create tasks and calendar events from the same form, with the selected day filled in. Open Mini’s weather entry to change cities. In Private Space, create a note beside the search field and change its category beside the title.
+]]></description>
+            <enclosure url="https://updates.uuthings.com/deskden/macos/releases/0.7.2-11/DeskDen-0.7.2-macos-universal.zip" length="31616068" type="application/octet-stream" sparkle:edSignature="5CzmNJG0MZaUE96aCZRd6M2HASOw+gLwGwsEBf91XgZI2csQdUKVmeOnSxBCfevvZSFmjPYa+mxzrU3QUTkCAg=="/>
+        </item>
+        <item>
             <title>0.7.1</title>
             <pubDate>Thu, 19 Nov 2026 10:32:23 GMT</pubDate>
             <sparkle:version>10</sparkle:version>
@@ -177,6 +202,6 @@ IPRoyal 连接器需另行安装并保持官方控制台登录。服务额度存
     </channel>
 </rss>
 <!-- sparkle-signatures:
-edSignature: BCOkOdR91SWsqf6J142yqE4KUnK9WwKtR3qKSU+UYNvpQQ0bZqY3dk4VzjCSWwMFWTcN7gsr7hLT6ctUbgrjCg==
-length: 14099
+edSignature: HOvUgkoMlEOx1oKtZDv+vkl6q9SBbYgiy1TjCGi1VusGX+zpxYSWq4hdU13byAEsULVrGA5ba5ulSRCG4h0cBg==
+length: 16544
 -->
